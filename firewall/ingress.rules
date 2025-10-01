@@ -1,0 +1,2 @@
+#<origen>, <destino>, <puertos>, <protocolo>
+0.0.0.0, 20.1.56.80, [80,443], TCP
