@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-BASE="/opt/lb"
+BASE="/home/debian/Redes2ProyectoFinal/load_balancer"
 
 echo "[LB] Aplicando configuración base..."
 sudo "$BASE/new-load-conf.sh"
