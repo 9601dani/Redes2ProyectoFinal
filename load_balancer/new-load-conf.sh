@@ -58,15 +58,18 @@ RULES_FILE="$SCRIPTDIR/config/LB_rules.conf"
 MARK=60
 
 while IFS= read -r raw; do
-  # limpiar comentarios y espacios
   line="${raw%%#*}"; line="$(echo -n "$line" | xargs)"
   [[ -z "$line" ]] && continue
 
-  # Parseo robusto con awk para respetar corchetes y comas internas
-  SRC=$(echo "$line" | awk -F',' '{print $1}' | xargs)
-  PORTS=$(echo "$line" | awk -F',' '{print $2}' | tr -d '[] ' | xargs)
-  PROTO=$(echo "$line" | awk -F',' '{print $3}' | xargs | tr '[:upper:]' '[:lower:]')
-  ISP=$(echo "$line" | awk -F',' '{print $4}' | xargs)
+  # ── Parseo robusto que acepta corchetes y espacios
+  if [[ "$line" =~ ^([^,]+),[[:space:]]*\[?([0-9,[:space:]]+)\]?[[:space:]]*,[[:space:]]*([^,]+)[[:space:]]*,[[:space:]]*([^,]+)[[:space:]]*$ ]]; then
+    SRC="$(echo "${BASH_REMATCH[1]}" | xargs)"
+    PORTS="$(echo "${BASH_REMATCH[2]}" | tr -d '[:space:]')"   # limpia espacios → "443,80" o "22"
+    PROTO="$(echo "${BASH_REMATCH[3]}" | xargs | tr '[:upper:]' '[:lower:]')"
+    ISP="$(echo "${BASH_REMATCH[4]}" | xargs)"
+  else
+    echo "Formato inválido en LB_rules.conf: $line"; exit 1
+  fi
 
   case "$ISP" in
     ISP1) TABLE=$FIRST_TABLE ;;
@@ -74,9 +77,9 @@ while IFS= read -r raw; do
     *) echo "ISP inválido en LB_rules.conf: $ISP"; exit 1 ;;
   esac
 
+  # ── Aplicar iptables según puertos
   if [[ -z "$PORTS" ]]; then
-    [[ "$PROTO" == "all" ]] && iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK" \
-                            || iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -j MARK --set-mark "$MARK"
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -j MARK --set-mark "$MARK"
   elif [[ "$PORTS" == *,* ]]; then
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
   else
@@ -90,7 +93,7 @@ while IFS= read -r raw; do
   MARK=$((MARK + 1))
 done < "$RULES_FILE"
 
-# ── Reglas por defecto
+# ── Reglas por defecto (fallback)
 iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SUBRED_I" -p tcp -m multiport --dports 80,443 -j MARK --set-mark 220
 iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SUBRED_I" -m mark --mark 220 -j CONNMARK --save-mark
 ip rule add fwmark 220 table $FIRST_TABLE priority 220
