@@ -58,14 +58,15 @@ RULES_FILE="$SCRIPTDIR/config/LB_rules.conf"
 MARK=60
 
 while IFS= read -r raw; do
+  # limpiar comentarios y espacios
   line="${raw%%#*}"; line="$(echo -n "$line" | xargs)"
   [[ -z "$line" ]] && continue
 
-  IFS=',' read -r SRC PORTS PROTO ISP <<< "$line"
-  SRC="$(echo -n "$SRC" | xargs)"
-  PORTS="$(echo -n "$PORTS" | tr -d '[] ' | xargs)"
-  PROTO="$(echo -n "$PROTO" | xargs | tr '[:upper:]' '[:lower:]')"
-  ISP="$(echo -n "$ISP" | xargs)"
+  # Parseo robusto con awk para respetar corchetes y comas internas
+  SRC=$(echo "$line" | awk -F',' '{print $1}' | xargs)
+  PORTS=$(echo "$line" | awk -F',' '{print $2}' | tr -d '[] ' | xargs)
+  PROTO=$(echo "$line" | awk -F',' '{print $3}' | xargs | tr '[:upper:]' '[:lower:]')
+  ISP=$(echo "$line" | awk -F',' '{print $4}' | xargs)
 
   case "$ISP" in
     ISP1) TABLE=$FIRST_TABLE ;;
