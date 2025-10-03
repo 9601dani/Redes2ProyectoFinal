@@ -1,61 +1,40 @@
 #!/bin/bash
 set -euo pipefail
+
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
-source "$SCRIPTDIR/config/vars.conf"
+CFG_DIR="$SCRIPTDIR/config"
+source "$CFG_DIR/vars.conf"
 
-# ──────────────────────────────────────────────────────────────
-# Parámetros ajustables
-# ──────────────────────────────────────────────────────────────
-CHECK_INTERVAL=1             # seg entre chequeos
-FAIL_THRESH=2                # fallos consecutivos para marcar DOWN
-RECOVER_THRESH=2             # aciertos consecutivos para marcar UP
-TEST_IPS=("8.8.8.8" "1.1.1.1" "9.9.9.9")   # destinos para prueba de Internet
-
+RUN_DIR="/run/lb"
+LOCK_FILE="/run/lb/failover.lock"
 LOG_TAG="load-balancer"
 
-# ──────────────────────────────────────────────────────────────
-# Leer pesos desde bandwidth.conf
-# ──────────────────────────────────────────────────────────────
+# ── no dobles instancias
+exec 9>"$LOCK_FILE"
+flock -n 9 || { echo "Ya existe una instancia del failover"; exit 0; }
+
+# ── parámetros de monitoreo
+CHECK_INTERVAL=1
+FAIL_THRESH=2
+RECOVER_THRESH=2
+TEST_IPS=("8.8.8.8" "1.1.1.1" "9.9.9.9")
+
+log() { logger -t "$LOG_TAG" -- "$*"; }
+
+# ── pesos desde bandwidth.conf
 get_weights() {
   local bw1 bw2 total
-  bw1=$(grep -E '^ISP1' "$SCRIPTDIR/config/bandwidth.conf" | awk -F',' '{gsub(/ /,"");print $2}')
-  bw2=$(grep -E '^ISP2' "$SCRIPTDIR/config/bandwidth.conf" | awk -F',' '{gsub(/ /,"");print $2}')
-  [[ -z "${bw1:-}" || -z "${bw2:-}" ]] && { echo "bandwidth.conf inválido" >&2; exit 1; }
+  bw1=$(grep -E '^ISP1' "$CFG_DIR/bandwidth.conf" | awk -F',' '{gsub(/ /,"");print $2}')
+  bw2=$(grep -E '^ISP2' "$CFG_DIR/bandwidth.conf" | awk -F',' '{gsub(/ /,"");print $2}')
   total=$((bw1 + bw2))
   W1=$(( (bw1 * 100) / total )); [[ $W1 -lt 1 ]] && W1=1
   W2=$(( (bw2 * 100) / total )); [[ $W2 -lt 1 ]] && W2=1
 }
 
-# ──────────────────────────────────────────────────────────────
-# Helpers
-# ──────────────────────────────────────────────────────────────
-log() { logger -t "$LOG_TAG" -- "$*"; }
-
-link_is_up() {  # 0=up, 1=down
-  local dev="$1"
-  [[ "$(cat "/sys/class/net/$dev/operstate" 2>/dev/null)" == "up" ]]
-}
-
-ping_gw() {     # 0=ok, 1=fail
-  local gw="$1" dev="$2"
-  ping -I "$dev" -c1 -W1 "$gw" >/dev/null 2>&1
-}
-
-ping_inet() {   # 0=ok si alguna IP responde
-  local dev="$1" ip
-  for ip in "${TEST_IPS[@]}"; do
-    if ping -I "$dev" -c1 -W1 "$ip" >/dev/null 2>&1; then
-      return 0
-    fi
-  done
-  return 1
-}
-
+link_up() { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
+ping_gw() { ping -I "$2" -c1 -W1 "$1" >/dev/null 2>&1; }
+ping_inet() { local d; for d in "${TEST_IPS[@]}"; do ping -I "$1" -c1 -W1 "$d" >/dev/null 2>&1 && return 0; done; return 1; }
 flush_neigh() { ip neigh flush dev "$1" >/dev/null 2>&1 || true; }
-
-update_table_default() {  # table, gw, dev
-  ip route replace default via "$2" dev "$3" table "$1"
-}
 
 apply_multipath() {
   ip route replace default \
@@ -63,112 +42,89 @@ apply_multipath() {
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
 }
 
-force_default() { # gw, dev
-  ip route replace default via "$1" dev "$2"
-}
+force_default() { ip route replace default via "$1" dev "$2"; }
 
-# ──────────────────────────────────────────────────────────────
-# Estado con histéresis
-# ──────────────────────────────────────────────────────────────
-declare -A FAILS OKS STATE
-# STATE[x]=UP|DOWN  (x in {1,2})
-STATE[1]="INIT"; STATE[2]="INIT"
-FAILS[1]=0; FAILS[2]=0
-OKS[1]=0;   OKS[2]=0
+# ── reconstruir ip rule según modo
+# MODO: BOTH | ONLY_ISP1 | ONLY_ISP2
+rebuild_ip_rules() {
+  local MODE="$1" m
+  # limpia nuestro rango de prioridades (marcas 50..300 + 220/221)
+  for p in {50..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
-probe_path() {  # idx dev gw -> sets STATE temp result in RET (UP/DOWN)
-  local idx="$1" dev="$2" gw="$3"
+  if [[ "$MODE" == "BOTH" ]]; then
+    # marks originales a sus tablas
+    while read -r m; do [[ -n "$m" ]] && ip rule add fwmark "$m" table 1 priority "$m"; done < "$RUN_DIR/marks_isp1"
+    while read -r m; do [[ -n "$m" ]] && ip rule add fwmark "$m" table 2 priority "$m"; done < "$RUN_DIR/marks_isp2"
 
-  # 1) Enlace
-  if ! link_is_up "$dev"; then
-    RET="DOWN"; return
-  fi
-  # 2) Gateway
-  if ! ping_gw "$gw" "$dev"; then
-    RET="DOWN"; return
-  fi
-  # 3) Internet
-  if ! ping_inet "$dev"; then
-    RET="DOWN"; return
-  fi
+  elif [[ "$MODE" == "ONLY_ISP1" ]]; then
+    # TODO ISP1
+    while read -r m; do [[ -n "$m" ]] && ip rule add fwmark "$m" table 1 priority "$m"; done < "$RUN_DIR/marks_isp1"
+    while read -r m; do [[ -n "$m" ]] && ip rule add fwmark "$m" table 1 priority "$m"; done < "$RUN_DIR/marks_isp2"
 
-  RET="UP"
-}
-
-apply_decision() {
-  get_weights
-
-  local up1=0 up2=0
-  [[ "${STATE[1]}" == "UP" ]] && up1=1
-  [[ "${STATE[2]}" == "UP" ]] && up2=1
-
-  if [[ $up1 -eq 1 && $up2 -eq 1 ]]; then
-    # Ambos OK → tablas apuntan a su ISP y default multipath con pesos
-    update_table_default 1 "$FIRST_GATEWAY"  "$FIRST_DEV"
-    update_table_default 2 "$SECOND_GATEWAY" "$SECOND_DEV"
-    apply_multipath
-    log "ISPs OK. Multipath: $FIRST_DEV($W1) / $SECOND_DEV($W2)"
-
-  elif [[ $up1 -eq 1 && $up2 -eq 0 ]]; then
-    # Solo ISP1
-    update_table_default 1 "$FIRST_GATEWAY" "$FIRST_DEV"
-    update_table_default 2 "$FIRST_GATEWAY" "$FIRST_DEV"   # reglas que apunten a ISP2 también salen por ISP1
-    force_default "$FIRST_GATEWAY" "$FIRST_DEV"
-    flush_neigh "$SECOND_DEV"
-    log "Failover -> ISP1 ($FIRST_DEV). ISP2 DOWN."
-
-  elif [[ $up1 -eq 0 && $up2 -eq 1 ]]; then
-    # Solo ISP2
-    update_table_default 1 "$SECOND_GATEWAY" "$SECOND_DEV"
-    update_table_default 2 "$SECOND_GATEWAY" "$SECOND_DEV"
-    force_default "$SECOND_GATEWAY" "$SECOND_DEV"
-    flush_neigh "$FIRST_DEV"
-    log "Failover -> ISP2 ($SECOND_DEV). ISP1 DOWN."
-
-  else
-    # Ninguno disponible
-    log "ALERTA: Ningún ISP disponible (link/gateway/internet)."
-    # (opcional) eliminar default para que falle rápido:
-    # ip route del default 2>/dev/null || true
+  else # ONLY_ISP2
+    while read -r m; do [[ -n "$m" ]] && ip rule add fwmark "$m" table 2 priority "$m"; done < "$RUN_DIR/marks_isp1"
+    while read -r m; do [[ -n "$m" ]] && ip rule add fwmark "$m" table 2 priority "$m"; done < "$RUN_DIR/marks_isp2"
   fi
 }
 
-# ──────────────────────────────────────────────────────────────
-# Bucle principal
-# ──────────────────────────────────────────────────────────────
-log "Monitor de failover iniciado. Probes: link + gw + internet (${TEST_IPS[*]})."
+probe_path() {  # dev gw  -> echo UP/DOWN
+  local dev="$1" gw="$2"
+  link_up "$dev" && ping_gw "$gw" "$dev" && ping_inet "$dev" && { echo UP; return; }
+  echo DOWN
+}
+
+FIRST_FAILS=0; SECOND_FAILS=0
+FIRST_OKS=0;   SECOND_OKS=0
+STATE1=INIT;   STATE2=INIT
+
+log "Failover daemon iniciado (checks: link+gw+internet)."
 
 while true; do
-  # ISP1
-  probe_path 1 "$FIRST_DEV" "$FIRST_GATEWAY"
-  if [[ "$RET" == "UP" ]]; then
-    OKS[1]=$((OKS[1]+1)); FAILS[1]=0
-    if [[ "${STATE[1]}" != "UP" && ${OKS[1]} -ge ${RECOVER_THRESH} ]]; then
-      STATE[1]="UP"; log "ISP1 ($FIRST_DEV) RECOVER."
-      apply_decision
+  S1=$(probe_path "$FIRST_DEV" "$FIRST_GATEWAY")
+  S2=$(probe_path "$SECOND_DEV" "$SECOND_GATEWAY")
+
+  # Histéresis ISP1
+  if [[ "$S1" == "UP" ]]; then
+    FIRST_OKS=$((FIRST_OKS+1)); FIRST_FAILS=0
+    if [[ "$STATE1" != "UP" && $FIRST_OKS -ge $RECOVER_THRESH ]]; then
+      STATE1=UP; log "ISP1 ($FIRST_DEV) RECOVER."
     fi
   else
-    FAILS[1]=$((FAILS[1]+1)); OKS[1]=0
-    if [[ "${STATE[1]}" != "DOWN" && ${FAILS[1]} -ge ${FAIL_THRESH} ]]; then
-      STATE[1]="DOWN"; log "ISP1 ($FIRST_DEV) DOWN."
-      apply_decision
+    FIRST_FAILS=$((FIRST_FAILS+1)); FIRST_OKS=0
+    if [[ "$STATE1" != "DOWN" && $FIRST_FAILS -ge $FAIL_THRESH ]]; then
+      STATE1=DOWN; log "ISP1 ($FIRST_DEV) DOWN."
     fi
   fi
 
-  # ISP2
-  probe_path 2 "$SECOND_DEV" "$SECOND_GATEWAY"
-  if [[ "$RET" == "UP" ]]; then
-    OKS[2]=$((OKS[2]+1)); FAILS[2]=0
-    if [[ "${STATE[2]}" != "UP" && ${OKS[2]} -ge ${RECOVER_THRESH} ]]; then
-      STATE[2]="UP"; log "ISP2 ($SECOND_DEV) RECOVER."
-      apply_decision
+  # Histéresis ISP2
+  if [[ "$S2" == "UP" ]]; then
+    SECOND_OKS=$((SECOND_OKS+1)); SECOND_FAILS=0
+    if [[ "$STATE2" != "UP" && $SECOND_OKS -ge $RECOVER_THRESH ]]; then
+      STATE2=UP; log "ISP2 ($SECOND_DEV) RECOVER."
     fi
   else
-    FAILS[2]=$((FAILS[2]+1)); OKS[2]=0
-    if [[ "${STATE[2]}" != "DOWN" && ${FAILS[2]} -ge ${FAIL_THRESH} ]]; then
-      STATE[2]="DOWN"; log "ISP2 ($SECOND_DEV) DOWN."
-      apply_decision
+    SECOND_FAILS=$((SECOND_FAILS+1)); SECOND_OKS=0
+    if [[ "$STATE2" != "DOWN" && $SECOND_FAILS -ge $FAIL_THRESH ]]; then
+      STATE2=DOWN; log "ISP2 ($SECOND_DEV) DOWN."
     fi
+  fi
+
+  # Decisión
+  get_weights
+  if [[ "$STATE1" == "UP" && "$STATE2" == "UP" ]]; then
+    rebuild_ip_rules BOTH
+    apply_multipath
+  elif [[ "$STATE1" == "UP" && "$STATE2" == "DOWN" ]]; then
+    rebuild_ip_rules ONLY_ISP1
+    force_default "$FIRST_GATEWAY" "$FIRST_DEV"
+    flush_neigh "$SECOND_DEV"
+  elif [[ "$STATE1" == "DOWN" && "$STATE2" == "UP" ]]; then
+    rebuild_ip_rules ONLY_ISP2
+    force_default "$SECOND_GATEWAY" "$SECOND_DEV"
+    flush_neigh "$FIRST_DEV"
+  else
+    # ambos caídos
+    rebuild_ip_rules BOTH  # mantener layout, no hay salida
   fi
 
   sleep "$CHECK_INTERVAL"
