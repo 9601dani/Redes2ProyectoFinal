@@ -18,7 +18,7 @@ nft add rule inet filter input ip protocol icmp accept
 nft add rule inet filter input ip6 nexthdr icmpv6 accept
 nft add rule inet filter input ip saddr 192.168.10.2 tcp dport 22 accept
 
-#nft add rule intet filter forward ct state established, related accept
+nft add rule inet filter forward ct state established,related accept
 
 echo "Cargar IPs permitidas"
 counter=1
@@ -40,12 +40,14 @@ done < $ACCESS_MAC
 
 echo "Aplicando reglas de acceso"
 
-nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Connect admin to zabbix \"
-nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 }  accept comment \"Connect admin to wordpress\"
-nft add rule inet filter forward ip saddr 192.168.10.2 accept comment \"Admin total access\"
+# Reglas específicas primero
+nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Connect admin to zabbix\"
+nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Connect admin to wordpress\"
 
-nft add rule inet filter forward ip saddr 192.168.10.2 udp dport 53 accept comment "Admin DNS access"
-nft add rule inet filter forward ip saddr 192.168.10.2 tcp dport 53 accept comment "Admin DNS access TCP"
+# Acceso HTTP/HTTPS hacia Internet para admin
+nft add rule inet filter forward ip saddr 192.168.10.2 tcp dport { 80, 443 } accept comment \"Admin HTTP/HTTPS access\"
+nft add rule inet filter forward ip saddr 192.168.10.2 udp dport 53 accept comment \"Admin DNS access\"
+nft add rule inet filter forward ip saddr 192.168.10.2 tcp dport 53 accept comment \"Admin DNS TCP access\"
 
 #nft add rule inet filter forward ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051} drop comment \"Block others to zabbix\"
 
