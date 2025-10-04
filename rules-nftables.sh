@@ -41,19 +41,20 @@ done < $ACCESS_MAC
 echo "Aplicando reglas de acceso"
 
 nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Connect admin to zabbix \"
+nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 }  accept comment \"Connect admin to wordpress\"
+nft add rule inet filter forward ip saddr 192.168.10.2 accept comment \"Admin total access\"
+
+nft add rule inet filter forward ip saddr 192.168.10.2 udp dport 53 accept comment "Admin DNS access"
+nft add rule inet filter forward ip saddr 192.168.10.2 tcp dport 53 accept comment "Admin DNS access TCP"
+
 #nft add rule inet filter forward ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051} drop comment \"Block others to zabbix\"
 
-#nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 }  accept comment \"Connect admin to wordpress\"
 
-#nft add rule inet filter forward ip saddr 192.168.10.2 accept comment \"Admin total access\"
 
 #nft add rule inet filter forward ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 80 accept comment \"Clientes to wordpress http\"
 #nft add rule inet filter forward ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 443 accept comment \"Clientes to wordpress https\"
 
 #nft add rule inet filter forward ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Connect zabbix to wordpress\"
-
-#nft add rule inet filter forward ip saddr 192.168.20.0/24 oifname enx00e04c36037b accept comment \"LAN 20 to Internet\"
-#nft add rule inet filter forward ip saddr 192.168.20.0/14 iifname enx00e04c36037b ct state established, related accept comment \"Internet to Lan20\"
 
 #nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
