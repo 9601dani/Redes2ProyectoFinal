@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# === LOG ===
+# === CONFIGURACIÓN DE LOG ===
 LOG_FILE="/home/debian/Redes2ProyectoFinal/load_balancer/load-balancer.log"
 : > "$LOG_FILE"                                   # limpia log al iniciar
 exec > >(stdbuf -oL -eL tee -a "$LOG_FILE") 2>&1  # log en tiempo real
@@ -10,17 +10,18 @@ SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 CFG_DIR="$SCRIPTDIR/config"
 source "$CFG_DIR/vars.conf"
 
-# === RUNTIME + PID FILE (sin flock) ===
+# === RUNTIME + PID FILE ===
 RUN_DIR="/run/lb"
 PID_FILE="$RUN_DIR/load-balancer.pid"
 sudo mkdir -p "$RUN_DIR"
 sudo chown root:root "$RUN_DIR"
 sudo chmod 777 "$RUN_DIR"
 
+# Previene doble instancia
 if [[ -f "$PID_FILE" ]]; then
   old_pid="$(cat "$PID_FILE" || true)"
   if [[ -n "${old_pid:-}" ]] && ps -p "$old_pid" -o comm= 2>/dev/null | grep -q "bash"; then
-    echo "[LB] Ya hay un balanceador ejecutándose (PID $old_pid). Salgo."
+    echo "[LB] Ya hay un balanceador ejecutándose (PID $old_pid). Saliendo..."
     exit 0
   fi
 fi
@@ -34,9 +35,11 @@ FAIL_THRESH=3
 RECOVER_THRESH=2
 TEST_IPS=("8.8.8.8" "1.1.1.1" "9.9.9.9")
 
-log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
+# === FUNCIONES DE LOG ===
+log_syslog() { command -v logger >/dev/null 2>&1 && logger -t "$LOG_TAG" "$*" || true; }
+log() { echo "$(date '+%F %T') $*"; log_syslog "$*"; }
 
-# === FUNCIONES ===
+# === FUNCIONES PRINCIPALES ===
 get_weights() {
   local bw1 bw2 total
   bw1=$(awk -F',' '/^ISP1/ {gsub(/ /,""); print $2}' "$CFG_DIR/bandwidth.conf")
@@ -78,8 +81,9 @@ get_weights
 log "🚀 Balanceador iniciado. Monitoreando:"
 log "   🟦 ISP1 → $FIRST_DEV ($FIRST_GATEWAY)"
 log "   🟩 ISP2 → $SECOND_DEV ($SECOND_GATEWAY)"
+log "   ⚙️ Pesos: $W1 / $W2"
 
-# === LOOP ===
+# === LOOP PRINCIPAL ===
 while true; do
   S1=$(probe_path "$FIRST_DEV" "$FIRST_GATEWAY")
   S2=$(probe_path "$SECOND_DEV" "$SECOND_GATEWAY")
