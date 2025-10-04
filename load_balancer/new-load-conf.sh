@@ -14,6 +14,7 @@ RUN_DIR="/run/lb"
 mkdir -p "$RUN_DIR"
 : > "$RUN_DIR/marks_isp1"
 : > "$RUN_DIR/marks_isp2"
+: > "$SCRIPTDIR/load-balancer.log"
 
 # ──────────────────────────────────────────────────────────────
 # IPs (runtime) y sysctl
