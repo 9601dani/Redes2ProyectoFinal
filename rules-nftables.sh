@@ -40,14 +40,14 @@ done < $ACCESS_MAC
 
 echo "Aplicando reglas de acceso"
 
-# Reglas específicas primero
-nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Connect admin to zabbix\"
-nft add rule inet filter forward ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Connect admin to wordpress\"
+# Admin (vlan10) hacia servicios internos
+nft add rule inet filter forward iifname "vlan10" oifname "vlan30" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
+nft add rule inet filter forward iifname "vlan10" oifname "vlan40" ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
-# Acceso HTTP/HTTPS hacia Internet para admin
-nft add rule inet filter forward ip saddr 192.168.10.2 tcp dport { 80, 443 } accept comment \"Admin HTTP/HTTPS access\"
-nft add rule inet filter forward ip saddr 192.168.10.2 udp dport 53 accept comment \"Admin DNS access\"
-nft add rule inet filter forward ip saddr 192.168.10.2 tcp dport 53 accept comment \"Admin DNS TCP access\"
+# Admin (vlan10) hacia Internet - ESTO ES LO IMPORTANTE
+nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport { 80, 443 } accept comment \"Admin HTTP/HTTPS Internet\"
+nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 udp dport 53 accept comment \"Admin DNS\"
+nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport 53 accept comment \"Admin DNS TCP\"
 
 #nft add rule inet filter forward ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051} drop comment \"Block others to zabbix\"
 
