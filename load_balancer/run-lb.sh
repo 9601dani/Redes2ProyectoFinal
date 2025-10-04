@@ -12,60 +12,55 @@ echo "[LB] Log:  $LOG"
 echo "[LB] ================================"
 
 # ───────────────────────────────────────────────
-# 1️⃣ Verificar carpeta /run/lb (crearla si no existe)
+# 1️⃣ Crear carpeta /run/lb
 # ───────────────────────────────────────────────
 if [[ ! -d "$RUN_DIR" ]]; then
   echo "[LB] Creando carpeta temporal $RUN_DIR..."
   sudo mkdir -p "$RUN_DIR"
-  sudo chown root:root "$RUN_DIR"
-  sudo chmod 777 "$RUN_DIR"
+  sudo chown debian:debian "$RUN_DIR"
+  sudo chmod 775 "$RUN_DIR"
 else
-  echo "[LB] Carpeta $RUN_DIR ya existe, usando actual."
+  echo "[LB] Carpeta $RUN_DIR ya existe."
 fi
 
 # ───────────────────────────────────────────────
-# 2️⃣ Limpiar log anterior (si existe)
+# 2️⃣ Limpiar log anterior
 # ───────────────────────────────────────────────
-if [[ -f "$LOG" ]]; then
-  echo "[LB] Limpiando log anterior..."
-  : > "$LOG"
-else
-  echo "[LB] Creando nuevo log..."
-  sudo touch "$LOG"
-  sudo chmod 666 "$LOG"
-fi
+echo "[LB] Limpiando log anterior..."
+sudo touch "$LOG"
+sudo chmod 666 "$LOG"
+: > "$LOG"
 
 # ───────────────────────────────────────────────
-# 3️⃣ Aplicar configuración inicial (tablas, reglas, etc.)
+# 3️⃣ Aplicar configuración inicial
 # ───────────────────────────────────────────────
 echo "[LB] Aplicando configuración base..."
 sudo bash "$BASE/new-load-conf.sh"
 
 # ───────────────────────────────────────────────
-# 4️⃣ Levantar demonio principal (failover + balanceo)
+# 4️⃣ Levantar demonio principal correctamente
 # ───────────────────────────────────────────────
 echo "[LB] Iniciando demonio de balanceo..."
+
+# 🟢 ESTE BLOQUE ES LA CLAVE: mantiene permisos y background reales
 cd "$BASE"
-nohup sudo "$BASE/load-balancer.sh" >>"$LOG" 2>&1 &
+sudo nohup bash ./load-balancer.sh >>"$LOG" 2>&1 &
+
+# Esperar un momento para que levante
 sleep 3
 
 # ───────────────────────────────────────────────
-# 5️⃣ Verificar que el demonio esté corriendo
+# 5️⃣ Verificar estado
 # ───────────────────────────────────────────────
 if pgrep -f load-balancer.sh >/dev/null; then
   echo "[LB] ✅ Balanceador corriendo correctamente."
   echo "[LB] Log activo en: $LOG"
 else
   echo "[LB] ❌ Error: no se pudo iniciar el balanceador."
-  echo "    Revisa el log en: $LOG"
+  echo "[LB] Revisa el log en: $LOG"
   exit 1
 fi
 
-# ───────────────────────────────────────────────
-# 6️⃣ Mostrar resumen inicial
-# ───────────────────────────────────────────────
 echo "[LB] ================================"
 echo "[LB] run-lb.sh finalizado correctamente."
-echo "[LB] Para monitorear en vivo:"
-echo "     tail -f $LOG"
 echo "[LB] ================================"
