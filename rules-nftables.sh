@@ -61,6 +61,8 @@ nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip s
 #nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
 nft add table ip nat
+nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8
+nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8
 nft add chain ip nat prerouting { type nat hook prerouting priority 0 \;} 
 nft add chain ip nat postrouting { type nat hook postrouting priority 100\; policy accept\; }
 nft add rule ip nat postrouting oif "enx00e04c36037b" masquerade
