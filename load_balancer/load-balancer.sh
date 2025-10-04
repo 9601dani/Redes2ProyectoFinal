@@ -22,10 +22,8 @@ get_weights() {
   bw1=$(awk -F',' '/^ISP1/ {gsub(/ /,""); print $2}' "$CFG_DIR/bandwidth.conf")
   bw2=$(awk -F',' '/^ISP2/ {gsub(/ /,""); print $2}' "$CFG_DIR/bandwidth.conf")
   total=$((bw1 + bw2))
-  W1=$(( (bw1 * 100) / total ))
-  W2=$(( (bw2 * 100) / total ))
-  [[ $W1 -lt 1 ]] && W1=1
-  [[ $W2 -lt 1 ]] && W2=1
+  W1=$(( (bw1 * 100) / total )); [[ $W1 -lt 1 ]] && W1=1
+  W2=$(( (bw2 * 100) / total )); [[ $W2 -lt 1 ]] && W2=1
 }
 
 link_up() { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
