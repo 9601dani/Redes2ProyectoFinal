@@ -12,41 +12,38 @@ echo "[LB] Log:  $LOG"
 echo "[LB] ================================"
 
 # ───────────────────────────────────────────────
-# 1️⃣ Crear carpeta /run/lb
+# 1️⃣ Asegurar carpeta /run/lb
 # ───────────────────────────────────────────────
 if [[ ! -d "$RUN_DIR" ]]; then
   echo "[LB] Creando carpeta temporal $RUN_DIR..."
   sudo mkdir -p "$RUN_DIR"
-  sudo chown debian:debian "$RUN_DIR"
-  sudo chmod 775 "$RUN_DIR"
-else
-  echo "[LB] Carpeta $RUN_DIR ya existe."
 fi
+sudo chown root:root "$RUN_DIR"
+sudo chmod 777 "$RUN_DIR"
 
 # ───────────────────────────────────────────────
 # 2️⃣ Limpiar log anterior
 # ───────────────────────────────────────────────
-echo "[LB] Limpiando log anterior..."
+echo "[LB] Preparando log..."
 sudo touch "$LOG"
 sudo chmod 666 "$LOG"
 : > "$LOG"
 
 # ───────────────────────────────────────────────
-# 3️⃣ Aplicar configuración inicial
+# 3️⃣ Aplicar configuración base
 # ───────────────────────────────────────────────
 echo "[LB] Aplicando configuración base..."
 sudo bash "$BASE/new-load-conf.sh"
 
 # ───────────────────────────────────────────────
-# 4️⃣ Levantar demonio principal correctamente
+# 4️⃣ Iniciar demonio correctamente (compatible con Debian 13)
 # ───────────────────────────────────────────────
 echo "[LB] Iniciando demonio de balanceo..."
-
-# 🟢 ESTE BLOQUE ES LA CLAVE: mantiene permisos y background reales
 cd "$BASE"
-sudo nohup bash ./load-balancer.sh >>"$LOG" 2>&1 &
 
-# Esperar un momento para que levante
+# ✅ En Debian 13 `nohup` + `bash` + `setsid` evita el cierre por systemd
+sudo setsid nohup bash ./load-balancer.sh >>"$LOG" 2>&1 & disown
+
 sleep 3
 
 # ───────────────────────────────────────────────
