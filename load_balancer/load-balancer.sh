@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+LOG_FILE="/home/debian/Redes2ProyectoFinal/load_balancer/load-balancer.log"
+: > "$LOG_FILE"   # limpia el log cada vez que inicia
+exec > >(tee -a "$LOG_FILE") 2>&1
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 CFG_DIR="$SCRIPTDIR/config"
 source "$CFG_DIR/vars.conf"
