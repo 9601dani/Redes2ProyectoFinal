@@ -32,8 +32,6 @@ nexthop via “$FIRST_GATEWAY” dev “$FIRST_DEV” weight 1
 nexthop via “$SECOND_GATEWAY” dev “$SECOND_DEV” weight 1
 flush_cache
 
-# Configurar NAT para ambas interfaces en multipath
-
 iptables -t nat -F POSTROUTING
 iptables -t nat -A POSTROUTING -o “$FIRST_DEV” -j MASQUERADE
 iptables -t nat -A POSTROUTING -o “$SECOND_DEV” -j MASQUERADE
@@ -45,8 +43,6 @@ force_default() {
 local gw=”$1” dev=”$2”
 ip route replace default via “$gw” dev “$dev”
 flush_cache
-
-# Configurar NAT solo para la interfaz activa
 
 iptables -t nat -F POSTROUTING
 iptables -t nat -A POSTROUTING -o “$dev” -j MASQUERADE
