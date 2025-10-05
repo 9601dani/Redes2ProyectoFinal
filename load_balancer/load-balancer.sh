@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -uo pipefail
 
 LOG_FILE="/home/debian/Redes2ProyectoFinal/load_balancer/load-balancer.log"
 : > "$LOG_FILE"
@@ -38,8 +38,22 @@ apply_multipath() {
 
 force_default() {
   local gw="$1" dev="$2"
+
+  # Reemplazar la ruta default
   ip route replace default via "$gw" dev "$dev"
-  flush_cache
+
+  # Limpiar ARP y cache de rutas
+  ip neigh flush all dev "$dev" >/dev/null 2>&1 || true
+  ip route flush cache >/dev/null 2>&1 || true
+
+  # Reiniciar NAT para limpiar sesiones colgadas (si aplica)
+  iptables -t nat -F POSTROUTING >/dev/null 2>&1 || true
+  iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
+
+  # Forzar reenvío inmediato
+  sysctl -w net.ipv4.route.flush=1 >/dev/null 2>&1 || true
+  sysctl -w net.ipv4.conf.all.forwarding=1 >/dev/null 2>&1 || true
+
   log "⚙️ Failover → Ruta forzada a $dev ($gw)"
 }
 
