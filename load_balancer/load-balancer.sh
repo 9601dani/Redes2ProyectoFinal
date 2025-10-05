@@ -27,23 +27,14 @@ return 1
 }
 
 apply_multipath() {
-
-# Eliminar ruta default anterior
-
-ip route del default >/dev/null 2>&1 || true
-
-# Aplicar multipath
-
-ip route add default   
+ip route replace default   
 nexthop via “$FIRST_GATEWAY” dev “$FIRST_DEV” weight 1   
 nexthop via “$SECOND_GATEWAY” dev “$SECOND_DEV” weight 1
-
 flush_cache
 
-# Configurar NAT para ambas interfaces
+# Configurar NAT para ambas interfaces en multipath
 
-iptables -t nat -D POSTROUTING -o “$FIRST_DEV” -j MASQUERADE 2>/dev/null || true
-iptables -t nat -D POSTROUTING -o “$SECOND_DEV” -j MASQUERADE 2>/dev/null || true
+iptables -t nat -F POSTROUTING
 iptables -t nat -A POSTROUTING -o “$FIRST_DEV” -j MASQUERADE
 iptables -t nat -A POSTROUTING -o “$SECOND_DEV” -j MASQUERADE
 
@@ -52,33 +43,15 @@ log “✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV”
 
 force_default() {
 local gw=”$1” dev=”$2”
-
-# Eliminar ruta default anterior
-
-ip route del default >/dev/null 2>&1 || true
-
-# Agregar nueva ruta simple
-
-ip route add default via “$gw” dev “$dev”
-
+ip route replace default via “$gw” dev “$dev”
 flush_cache
 
-# Actualizar NAT solo para la interfaz activa
+# Configurar NAT solo para la interfaz activa
 
-iptables -t nat -D POSTROUTING -o “$FIRST_DEV” -j MASQUERADE 2>/dev/null || true
-iptables -t nat -D POSTROUTING -o “$SECOND_DEV” -j MASQUERADE 2>/dev/null || true
+iptables -t nat -F POSTROUTING
 iptables -t nat -A POSTROUTING -o “$dev” -j MASQUERADE
 
 log “⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado”
-}
-
-cleanup_routes() {
-
-# Eliminar solo la ruta default, mantener las demás
-
-ip route del default >/dev/null 2>&1 || true
-flush_cache
-log “🧹 Rutas limpiadas”
 }
 
 # Estados iniciales
@@ -141,19 +114,17 @@ log “📊 Cambio de estado: $PREV_STATE → $CURRENT_STATE”
 ```
 case "$CURRENT_STATE" in
   UP-UP)
-    cleanup_routes
     apply_multipath
     ;;
   UP-DOWN)
-    cleanup_routes
     force_default "$FIRST_GATEWAY" "$FIRST_DEV"
     ;;
   DOWN-UP)
-    cleanup_routes
     force_default "$SECOND_GATEWAY" "$SECOND_DEV"
     ;;
   DOWN-DOWN)
-    cleanup_routes
+    ip route del default 2>/dev/null || true
+    flush_cache
     log "⚠️ Sin rutas disponibles - Ambos ISPs caídos"
     ;;
 esac
