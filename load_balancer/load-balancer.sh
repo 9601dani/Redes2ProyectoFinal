@@ -10,24 +10,24 @@ if ! command -v conntrack >/dev/null 2>&1; then
 fi
 
 # ───────────────────────────────────────────────
-#  Configuración general de log
+#  Configuración de log
 # ───────────────────────────────────────────────
 LOG_FILE="/home/debian/Redes2ProyectoFinal/load_balancer/load-balancer.log"
-: > "$LOG_FILE"  # limpia log
-exec > >(stdbuf -oL -eL tee -a "$LOG_FILE") 2>&1  # salida en tiempo real
+: > "$LOG_FILE"
+exec > >(stdbuf -oL -eL tee -a "$LOG_FILE") 2>&1
 
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 CFG_DIR="$SCRIPTDIR/config"
 source "$CFG_DIR/vars.conf"
 
 # ───────────────────────────────────────────────
-#  Directorio runtime y control de PID
+#  Directorio runtime y PID
 # ───────────────────────────────────────────────
 RUN_DIR="/run/lb"
 PID_FILE="$RUN_DIR/load-balancer.pid"
-sudo mkdir -p "$RUN_DIR"
-sudo chown root:root "$RUN_DIR"
-sudo chmod 777 "$RUN_DIR"
+
+mkdir -p "$RUN_DIR"
+chmod 777 "$RUN_DIR"
 
 if [[ -f "$PID_FILE" ]]; then
   old_pid="$(cat "$PID_FILE" || true)"
@@ -36,11 +36,12 @@ if [[ -f "$PID_FILE" ]]; then
     exit 0
   fi
 fi
+
 echo $$ > "$PID_FILE"
 trap 'rm -f "$PID_FILE"' EXIT
 
 # ───────────────────────────────────────────────
-#  Parámetros principales
+#  Parámetros
 # ───────────────────────────────────────────────
 LOG_TAG="load-balancer"
 CHECK_INTERVAL=3
@@ -67,7 +68,7 @@ link_up()   { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
 ping_gw()   { ping -I "$2" -c1 -W1 "$1" >/dev/null 2>&1; }
 ping_inet() { for d in "${TEST_IPS[@]}"; do ping -I "$1" -c1 -W1 "$d" >/dev/null 2>&1 && return 0; done; return 1; }
 flush_neigh(){ ip neigh flush dev "$1" >/dev/null 2>&1 || true; }
-clear_conns(){ conntrack -D -d 0/0 -o $1 >/dev/null 2>&1 || true; }
+clear_conns(){ conntrack -F >/dev/null 2>&1 || true; }
 
 apply_multipath() {
   ip route replace default \
@@ -80,7 +81,7 @@ force_default() {
   ip route replace default via "$1" dev "$2"
   log "⚙️ Ruta forzada a $2 ($1)"
   flush_neigh "$2"
-  conntrack -D -o "$2" >/dev/null 2>&1 || true
+  clear_conns
 }
 
 probe_path() {
@@ -89,26 +90,26 @@ probe_path() {
 }
 
 # ───────────────────────────────────────────────
-#  Estados iniciales
+#  Estado inicial
 # ───────────────────────────────────────────────
 FIRST_STATE=INIT ; SECOND_STATE=INIT
 FIRST_FAILS=0; FIRST_OKS=0
 SECOND_FAILS=0; SECOND_OKS=0
 get_weights
 
-log "🚀 Balanceador iniciado. Monitoreando:"
+log "🚀 Balanceador iniciado"
 log "   🟦 ISP1 → $FIRST_DEV ($FIRST_GATEWAY)"
 log "   🟩 ISP2 → $SECOND_DEV ($SECOND_GATEWAY)"
-log "   ⚖️ Pesos calculados: $W1 / $W2"
+log "   ⚖️ Pesos: $W1 / $W2"
 
 # ───────────────────────────────────────────────
-#  Bucle principal
+#  Loop principal
 # ───────────────────────────────────────────────
 while true; do
   S1=$(probe_path "$FIRST_DEV" "$FIRST_GATEWAY")
   S2=$(probe_path "$SECOND_DEV" "$SECOND_GATEWAY")
 
-  # Histéresis ISP1
+  # ISP1
   if [[ "$S1" == "UP" ]]; then
     ((FIRST_OKS++)); FIRST_FAILS=0
     [[ "$FIRST_STATE" != "UP" && $FIRST_OKS -ge $RECOVER_THRESH ]] && { FIRST_STATE=UP; log "🔁 ISP1 ($FIRST_DEV) RECUPERADO"; }
@@ -117,7 +118,7 @@ while true; do
     [[ "$FIRST_STATE" != "DOWN" && $FIRST_FAILS -ge $FAIL_THRESH ]] && { FIRST_STATE=DOWN; log "❌ ISP1 ($FIRST_DEV) CAÍDO"; }
   fi
 
-  # Histéresis ISP2
+  # ISP2
   if [[ "$S2" == "UP" ]]; then
     ((SECOND_OKS++)); SECOND_FAILS=0
     [[ "$SECOND_STATE" != "UP" && $SECOND_OKS -ge $RECOVER_THRESH ]] && { SECOND_STATE=UP; log "🔁 ISP2 ($SECOND_DEV) RECUPERADO"; }
@@ -126,7 +127,7 @@ while true; do
     [[ "$SECOND_STATE" != "DOWN" && $SECOND_FAILS -ge $FAIL_THRESH ]] && { SECOND_STATE=DOWN; log "❌ ISP2 ($SECOND_DEV) CAÍDO"; }
   fi
 
-  # Decisión de rutas
+  # Decisión
   case "$FIRST_STATE-$SECOND_STATE" in
     UP-UP)     apply_multipath ;;
     UP-DOWN)   force_default "$FIRST_GATEWAY" "$FIRST_DEV" ;;
