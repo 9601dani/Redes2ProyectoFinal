@@ -1,7 +1,7 @@
 #!/bin/bash
-# Load Balancer con Failover + Failback confiable
-# Funciona aunque un enlace esté desconectado físicamente
-# y vuelve automáticamente al multipath cuando se restablece.
+# Load Balancer con Failover + Failback + limpieza de conexiones NAT
+# Autor: Luis Sánchez & ChatGPT (versión estable final)
+# Última revisión: 05/10/2025
 
 set -uo pipefail
 
@@ -14,7 +14,7 @@ CFG_DIR="$SCRIPTDIR/config"
 source "$CFG_DIR/vars.conf"
 
 # ─────────────────────────────
-# Parámetros de funcionamiento
+# Parámetros del sistema
 # ─────────────────────────────
 CHECK_INTERVAL=2
 FAIL_THRESH=2
@@ -23,20 +23,19 @@ TEST_IPS=("8.8.8.8" "1.1.1.1")
 LOG_TAG="load-balancer"
 
 log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
-
 flush_cache() { ip route flush cache >/dev/null 2>&1 || true; }
 link_up() { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
 
 # ─────────────────────────────
-# Pruebas de conectividad
+# Verificación de conectividad
 # ─────────────────────────────
 check_connectivity() {
   local gw="$1" dev="$2"
-  # Primero prueba al gateway directamente (más confiable)
+  # Primero al gateway
   if ping -I "$dev" -c1 -W1 "$gw" >/dev/null 2>&1; then
     return 0
   fi
-  # Luego prueba a los IPs públicos si el gateway responde pero sin salida global
+  # Luego a IPs públicas
   for ip in "${TEST_IPS[@]}"; do
     if ping -I "$dev" -c1 -W1 "$ip" >/dev/null 2>&1; then
       return 0
@@ -46,7 +45,7 @@ check_connectivity() {
 }
 
 # ─────────────────────────────
-# NAT helpers
+# NAT y limpieza de conexiones
 # ─────────────────────────────
 set_nat() {
   local dev="$1"
@@ -55,8 +54,17 @@ set_nat() {
   log "🔄 NAT aplicado para $dev"
 }
 
+clear_conntrack() {
+  if command -v conntrack >/dev/null 2>&1; then
+    conntrack -F >/dev/null 2>&1
+    log "🧹 Conexiones NAT limpiadas (conntrack flush)"
+  else
+    log "⚠️ conntrack no instalado, no se pudo limpiar conexiones"
+  fi
+}
+
 # ─────────────────────────────
-# Funciones principales
+# Aplicar rutas
 # ─────────────────────────────
 apply_multipath() {
   ip route replace default \
@@ -73,12 +81,13 @@ force_default() {
   local gw="$1" dev="$2"
   ip route replace default via "$gw" dev "$dev"
   flush_cache
+  clear_conntrack
   set_nat "$dev"
   log "⚙️ Failover → Ruta forzada a $dev ($gw)"
 }
 
 # ─────────────────────────────
-# Estados iniciales
+# Estado inicial
 # ─────────────────────────────
 ISP1_STATE=INIT
 ISP2_STATE=INIT
@@ -93,7 +102,7 @@ log "   🟩 ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
 # Bucle principal
 # ─────────────────────────────
 while true; do
-  # Monitoreo ISP1
+  # Monitorear ISP1
   if link_up "$FIRST_DEV" && check_connectivity "$FIRST_GATEWAY" "$FIRST_DEV"; then
     ((ISP1_OKS++)); ISP1_FAILS=0
     if [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]]; then
@@ -106,7 +115,7 @@ while true; do
     fi
   fi
 
-  # Monitoreo ISP2
+  # Monitorear ISP2
   if link_up "$SECOND_DEV" && check_connectivity "$SECOND_GATEWAY" "$SECOND_DEV"; then
     ((ISP2_OKS++)); ISP2_FAILS=0
     if [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]]; then
@@ -119,7 +128,7 @@ while true; do
     fi
   fi
 
-  # Decisiones de enrutamiento
+  # Lógica de failover
   case "$ISP1_STATE-$ISP2_STATE" in
     UP-UP)
       apply_multipath
