@@ -9,7 +9,7 @@ nft flush ruleset
 
 nft add table inet filter
 nft add chain inet filter input { type filter hook input priority 0\; policy accept \; }
-nft add chain inet filter forward { type filter hook forward priority 0\; policy accept \; }
+nft add chain inet filter forward { type filter hook forward priority 0\; policy drop \; }
 nft add chain inet filter output { type filter hook output priority 0\; policy accept \; }
 
 nft add rule inet filter input iif lo accept
@@ -40,31 +40,31 @@ done < $ACCESS_MAC
 
 echo "Aplicando reglas de acceso"
 
-# Admin (vlan10) hacia servicios internos
 nft add rule inet filter forward iifname "vlan10" oifname "vlan30" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" oifname "vlan40" ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
-# Admin (vlan10) hacia Internet - ESTO ES LO IMPORTANTE
 nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport { 80, 443 } accept comment \"Admin HTTP/HTTPS Internet\"
 nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 udp dport 53 accept comment \"Admin DNS\"
 nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport 53 accept comment \"Admin DNS TCP\"
 
-#nft add rule inet filter forward ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051} drop comment \"Block others to zabbix\"
+nft add rule inet filter forward iifname "vlan20" oifname "vlan40" ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 80 accept comment \"Clients to wordpress http\"
+nft add rule inet filter forward iifname "vlan20" oifname "vlan40" ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 443 accept comment \"Clients to wordpress https\"
+
+nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } drop comment \"Block clients to zabbix\"
+
+nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Zabbix to wordpress monitoring\"
+
+nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
 
-
-#nft add rule inet filter forward ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 80 accept comment \"Clientes to wordpress http\"
-#nft add rule inet filter forward ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 443 accept comment \"Clientes to wordpress https\"
-
-#nft add rule inet filter forward ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Connect zabbix to wordpress\"
-
-#nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
 nft add table ip nat
 nft add chain ip nat prerouting { type nat hook prerouting priority 0 \;} 
 nft add chain ip nat postrouting { type nat hook postrouting priority 100\; policy accept\; }
-nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8
+
+nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
+
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8
-nft add rule ip nat postrouting oif "enx00e04c36037b" masquerade
+nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8
 
 echo "Configuración completada"
