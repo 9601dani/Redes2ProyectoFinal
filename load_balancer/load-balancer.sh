@@ -38,23 +38,16 @@ apply_multipath() {
 
 force_default() {
   local gw="$1" dev="$2"
-
-  # Reemplazar la ruta default
   ip route replace default via "$gw" dev "$dev"
-
-  # Limpiar ARP y cache de rutas
-  ip neigh flush all dev "$dev" >/dev/null 2>&1 || true
-  ip route flush cache >/dev/null 2>&1 || true
-
-  # Reiniciar NAT para limpiar sesiones colgadas (si aplica)
-  iptables -t nat -F POSTROUTING >/dev/null 2>&1 || true
+  ip route flush cache
+  # Eliminar posibles rutas marcadas y conexiones antiguas
+  ip rule flush
+  ip rule add lookup main
+  echo 1 > /proc/sys/net/ipv4/route/flush
+  # Reiniciar NAT (iptables) para que el tráfico nuevo use el ISP activo
+  iptables -t nat -F POSTROUTING
   iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
-
-  # Forzar reenvío inmediato
-  sysctl -w net.ipv4.route.flush=1 >/dev/null 2>&1 || true
-  sysctl -w net.ipv4.conf.all.forwarding=1 >/dev/null 2>&1 || true
-
-  log "⚙️ Failover → Ruta forzada a $dev ($gw)"
+  log "⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
 }
 
 # Estados iniciales
