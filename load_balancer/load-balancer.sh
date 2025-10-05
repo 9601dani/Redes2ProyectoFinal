@@ -16,10 +16,21 @@ TEST_IPS=("8.8.8.8" "1.1.1.1")
 LOG_TAG="load-balancer"
 
 log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
-flush_cache() { ip route flush cache >/dev/null 2>&1 || true; }
+
+flush_cache() {
+  ip route flush cache >/dev/null 2>&1 || true
+  ip neigh flush all >/dev/null 2>&1 || true
+}
+
+clear_conntrack() {
+  if command -v conntrack >/dev/null 2>&1; then
+    conntrack -F >/dev/null 2>&1
+    log "🧹 Tabla conntrack limpiada"
+  fi
+}
+
 link_up() { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
 
-# --- Helpers para GW por interfaz ---
 get_gw_for_dev() {
   local dev="$1"
   if [[ "$dev" == "$FIRST_DEV" ]]; then
@@ -29,7 +40,6 @@ get_gw_for_dev() {
   fi
 }
 
-# --- NAT helpers ---
 nat_only() {
   local dev="$1"
   iptables -t nat -F POSTROUTING
@@ -45,7 +55,6 @@ nat_both() {
   done
 }
 
-# --- Ping test con rutas mínimas para recovery ---
 ping_test() {
   local dev="$1"
   local gw; gw="$(get_gw_for_dev "$dev")"
@@ -71,7 +80,8 @@ apply_multipath() {
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 1
   nat_both
   flush_cache
-  log "✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV"
+  clear_conntrack
+  log "✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV (failback completo)"
 }
 
 force_default() {
@@ -79,10 +89,11 @@ force_default() {
   ip -4 route replace default via "$gw" dev "$dev"
   nat_only "$dev"
   flush_cache
+  clear_conntrack
   log "⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
 }
 
-# Estados
+# Estados iniciales
 ISP1_STATE=INIT
 ISP2_STATE=INIT
 PREV_STATE="INIT-INIT"
@@ -142,6 +153,7 @@ while true; do
       DOWN-DOWN)
         ip -4 route del default 2>/dev/null || true
         flush_cache
+        clear_conntrack
         log "⚠️ Sin rutas disponibles - Ambos ISPs caídos"
         ;;
     esac
