@@ -32,6 +32,7 @@ ping_test() {
   return 1
 }
 
+# Calcula pesos (esto no cambia)
 get_weights() {
   local bw1 bw2 total
   bw1=$(awk -F',' '/^ISP1/ {gsub(/ /,""); print $2}' "$CFG_DIR/bandwidth.conf")
@@ -40,30 +41,31 @@ get_weights() {
   total=$((bw1 + bw2))
   W1=$(( (bw1 * 100) / total ))
   W2=$(( (bw2 * 100) / total ))
-  [[ $W1 -lt 1 ]] && W1=1
-  [[ $W2 -lt 1 ]] && W2=1
 }
 
 apply_multipath() {
   ip route replace default \
-    nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
+    nexthop via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  weight "$W1" \
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
-  flush_cache
+  ip route flush cache; echo 1 > /proc/sys/net/ipv4/route/flush
+
+  # NAT para ambas salidas (con subred LAN explícita)
   iptables -t nat -F POSTROUTING
-  iptables -t nat -A POSTROUTING -o "$FIRST_DEV" -j MASQUERADE
-  iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -j MASQUERADE
-  log "⚖️ Multipath activo entre $FIRST_DEV y $SECOND_DEV con pesos $W1/$W2"
+  iptables -t nat -A POSTROUTING -s "$SUBRED_I" -o "$FIRST_DEV"  -j MASQUERADE
+  iptables -t nat -A POSTROUTING -s "$SUBRED_I" -o "$SECOND_DEV" -j MASQUERADE
+
+  log "✅ Multipath activo entre $FIRST_DEV/$SECOND_DEV (pesos $W1/$W2)"
 }
 
 force_default() {
   local gw="$1" dev="$2"
   ip route replace default via "$gw" dev "$dev"
-  ip route flush cache
-  ip rule flush
-  ip rule add lookup main
-  echo 1 > /proc/sys/net/ipv4/route/flush
+  ip route flush cache; echo 1 > /proc/sys/net/ipv4/route/flush
+
+  # NAT SOLO por la interfaz activa y con la subred LAN explícita
   iptables -t nat -F POSTROUTING
-  iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
+  iptables -t nat -A POSTROUTING -s "$SUBRED_I" -o "$dev" -j MASQUERADE
+
   log "⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
 }
 
