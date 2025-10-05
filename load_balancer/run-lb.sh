@@ -4,58 +4,28 @@ set -euo pipefail
 BASE="/home/debian/Redes2ProyectoFinal/load_balancer"
 LOG="$BASE/load-balancer.log"
 RUN_DIR="/run/lb"
-PID_FILE="$RUN_DIR/lb.pid"
 
-echo "[LB] ================================"
-echo "[LB] Iniciando script run-lb.sh..."
+echo "[LB] ===== run-lb.sh ====="
 echo "[LB] Base: $BASE"
-echo "[LB] Log:  $LOG"
-echo "[LB] ================================"
+echo "[LB] Log : $LOG"
 
-# 1) Asegurar /run/lb
-if [[ ! -d "$RUN_DIR" ]]; then
-  echo "[LB] Creando carpeta temporal $RUN_DIR..."
-  sudo mkdir -p "$RUN_DIR"
-fi
-sudo chown root:root "$RUN_DIR"
-sudo chmod 777 "$RUN_DIR"
+# runtime
+[[ -d "$RUN_DIR" ]] || { sudo mkdir -p "$RUN_DIR"; sudo chmod 777 "$RUN_DIR"; }
 
-# 2) Preparar log
-sudo touch "$LOG"
-sudo chmod 666 "$LOG"
-: > "$LOG"
+# log
+[[ -f "$LOG" ]] && : > "$LOG" || touch "$LOG"
 
-# 3) Config base (tablas, NAT, reglas)
 echo "[LB] Aplicando configuración base..."
 sudo bash "$BASE/new-load-conf.sh"
 
-# 4) Parar un demonio anterior si hubiera PID colgado
-if [[ -f "$PID_FILE" ]]; then
-  OLDPID="$(cat "$PID_FILE" || true)"
-  if [[ -n "${OLDPID:-}" ]] && ps -p "$OLDPID" >/dev/null 2>&1; then
-    echo "[LB] Matando instancia anterior pid=$OLDPID ..."
-    sudo kill "$OLDPID" || true
-    sleep 1
-  fi
-  rm -f "$PID_FILE"
-fi
-
-# 5) Lanzar demonio con PID file (simple y robusto)
-echo "[LB] Iniciando demonio de balanceo..."
-cd "$BASE"
-# OJO: lo arrancamos con /bin/bash explícito y guardamos el PID
-sudo bash -c "/bin/bash '$BASE/load-balancer.sh' >>'$LOG' 2>&1 & echo \$! > '$PID_FILE'"
+echo "[LB] Iniciando demonio..."
+# ejecuta como root y deja el log en vivo
+sudo bash -c "cd '$BASE' && exec bash ./load-balancer.sh >>'$LOG' 2>&1 &"
 
 sleep 2
-
-# 6) Verificación por PID
-if [[ -f "$PID_FILE" ]]; then
-  PID="$(cat "$PID_FILE")"
-  if ps -p "$PID" >/dev/null 2>&1; then
-    echo "[LB] ✅ Balanceador corriendo (pid=$PID). Log: $LOG"
-    exit 0
-  fi
+if pgrep -f load-balancer.sh >/dev/null; then
+  echo "[LB] ✅ Balanceador corriendo. Log: $LOG"
+else
+  echo "[LB] ❌ No arrancó. Revisa: $LOG"
+  exit 1
 fi
-
-echo "[LB] ❌ Error: no se pudo iniciar el balanceador. Revisa $LOG"
-exit 1

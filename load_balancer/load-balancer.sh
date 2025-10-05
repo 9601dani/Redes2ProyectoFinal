@@ -1,17 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# ───────────────────────────────────────────────
-#  Dependencias necesarias
-# ───────────────────────────────────────────────
-if ! command -v conntrack >/dev/null 2>&1; then
-  echo "[ERROR] Falta instalar conntrack (sudo apt install conntrack)"
-  exit 1
-fi
-
-# ───────────────────────────────────────────────
-#  Configuración de log
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
+#  LOG (sin sudo dentro; run-lb.sh lo lanza con sudo)
+# ─────────────────────────────────────────
 LOG_FILE="/home/debian/Redes2ProyectoFinal/load_balancer/load-balancer.log"
 : > "$LOG_FILE"
 exec > >(stdbuf -oL -eL tee -a "$LOG_FILE") 2>&1
@@ -20,29 +12,27 @@ SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 CFG_DIR="$SCRIPTDIR/config"
 source "$CFG_DIR/vars.conf"
 
-# ───────────────────────────────────────────────
-#  Directorio runtime y PID
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
+#  Runtime / PID (sin flock; robusto)
+# ─────────────────────────────────────────
 RUN_DIR="/run/lb"
 PID_FILE="$RUN_DIR/load-balancer.pid"
-
-mkdir -p "$RUN_DIR"
-chmod 777 "$RUN_DIR"
+mkdir -p "$RUN_DIR" || true
+chmod 777 "$RUN_DIR" || true
 
 if [[ -f "$PID_FILE" ]]; then
   old_pid="$(cat "$PID_FILE" || true)"
   if [[ -n "${old_pid:-}" ]] && ps -p "$old_pid" -o comm= 2>/dev/null | grep -q "bash"; then
-    echo "[LB] Ya hay un balanceador ejecutándose (PID $old_pid). Salgo."
+    echo "[LB] Ya existe una instancia (PID $old_pid). Salgo."
     exit 0
   fi
 fi
-
 echo $$ > "$PID_FILE"
 trap 'rm -f "$PID_FILE"' EXIT
 
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
 #  Parámetros
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
 LOG_TAG="load-balancer"
 CHECK_INTERVAL=3
 FAIL_THRESH=3
@@ -51,14 +41,14 @@ TEST_IPS=("8.8.8.8" "1.1.1.1" "9.9.9.9")
 
 log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
 
-# ───────────────────────────────────────────────
-#  Funciones auxiliares
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
+#  Helpers
+# ─────────────────────────────────────────
 get_weights() {
   local bw1 bw2 total
   bw1=$(awk -F',' '/^ISP1/ {gsub(/ /,""); print $2}' "$CFG_DIR/bandwidth.conf")
   bw2=$(awk -F',' '/^ISP2/ {gsub(/ /,""); print $2}' "$CFG_DIR/bandwidth.conf")
-  : "${bw1:=1}" ; : "${bw2:=1}"
+  : "${bw1:=1}"; : "${bw2:=1}"
   total=$((bw1 + bw2))
   W1=$(( (bw1 * 100) / total )); [[ $W1 -lt 1 ]] && W1=1
   W2=$(( (bw2 * 100) / total )); [[ $W2 -lt 1 ]] && W2=1
@@ -68,20 +58,23 @@ link_up()   { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
 ping_gw()   { ping -I "$2" -c1 -W1 "$1" >/dev/null 2>&1; }
 ping_inet() { for d in "${TEST_IPS[@]}"; do ping -I "$1" -c1 -W1 "$d" >/dev/null 2>&1 && return 0; done; return 1; }
 flush_neigh(){ ip neigh flush dev "$1" >/dev/null 2>&1 || true; }
-clear_conns(){ conntrack -F >/dev/null 2>&1 || true; }
+flush_cache(){ ip route flush cache >/dev/null 2>&1 || true; }
 
 apply_multipath() {
   ip route replace default \
     nexthop via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  weight "$W1" \
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
+  flush_cache
   log "✅ Ruta multipath aplicada: $FIRST_DEV/$SECOND_DEV pesos $W1/$W2"
 }
 
 force_default() {
   ip route replace default via "$1" dev "$2"
-  log "⚙️ Ruta forzada a $2 ($1)"
   flush_neigh "$2"
-  clear_conns
+  flush_cache
+  # Sugerencia: reduce reintentos TCP para recuperar antes
+  sysctl -q -w net.ipv4.tcp_retries2=5 || true
+  log "⚙️ Ruta forzada a $2 (gw $1)"
 }
 
 probe_path() {
@@ -89,9 +82,9 @@ probe_path() {
   link_up "$dev" && ping_gw "$gw" "$dev" && ping_inet "$dev" && echo UP || echo DOWN
 }
 
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
 #  Estado inicial
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
 FIRST_STATE=INIT ; SECOND_STATE=INIT
 FIRST_FAILS=0; FIRST_OKS=0
 SECOND_FAILS=0; SECOND_OKS=0
@@ -100,11 +93,11 @@ get_weights
 log "🚀 Balanceador iniciado"
 log "   🟦 ISP1 → $FIRST_DEV ($FIRST_GATEWAY)"
 log "   🟩 ISP2 → $SECOND_DEV ($SECOND_GATEWAY)"
-log "   ⚖️ Pesos: $W1 / $W2"
+log "   ⚖️ Pesos: $W1/$W2"
 
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
 #  Loop principal
-# ───────────────────────────────────────────────
+# ─────────────────────────────────────────
 while true; do
   S1=$(probe_path "$FIRST_DEV" "$FIRST_GATEWAY")
   S2=$(probe_path "$SECOND_DEV" "$SECOND_GATEWAY")
