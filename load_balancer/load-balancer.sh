@@ -15,15 +15,12 @@ RECOVER_THRESH=2
 TEST_IPS=("8.8.8.8" "1.1.1.1")
 LOG_TAG="load-balancer"
 
-# ───────────────────────────────
-# FUNCIONES BÁSICAS
-# ───────────────────────────────
 log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
 flush_cache() { ip route flush cache >/dev/null 2>&1 || true; }
 link_up() { [[ "$(cat /sys/class/net/$1/operstate 2>/dev/null)" == "up" ]]; }
 
 # ───────────────────────────────
-# TEST DE CONECTIVIDAD
+# Test de conectividad
 # ───────────────────────────────
 ping_test() {
   local dev="$1"
@@ -34,7 +31,7 @@ ping_test() {
 }
 
 # ───────────────────────────────
-# CÁLCULO DE PESOS
+# Pesos dinámicos
 # ───────────────────────────────
 get_weights() {
   local bw1 bw2 total
@@ -49,7 +46,17 @@ get_weights() {
 }
 
 # ───────────────────────────────
-# MULTIPATH
+# NAT global (para LAN hacia ISPs)
+# ───────────────────────────────
+apply_nat() {
+  iptables -t nat -F POSTROUTING
+  iptables -t nat -A POSTROUTING -o "$FIRST_DEV" -j MASQUERADE
+  iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -j MASQUERADE
+  log "🌐 NAT aplicado en $FIRST_DEV y $SECOND_DEV"
+}
+
+# ───────────────────────────────
+# Balanceo multipath
 # ───────────────────────────────
 apply_multipath() {
   get_weights
@@ -57,14 +64,12 @@ apply_multipath() {
     nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
   flush_cache
-  iptables -t nat -F POSTROUTING
-  iptables -t nat -A POSTROUTING -o "$FIRST_DEV" -j MASQUERADE
-  iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -j MASQUERADE
+  apply_nat
   log "⚖️ Multipath activo entre $FIRST_DEV/$SECOND_DEV pesos $W1/$W2"
 }
 
 # ───────────────────────────────
-# FAILOVER
+# Failover
 # ───────────────────────────────
 force_default() {
   local gw="$1" dev="$2"
@@ -72,11 +77,11 @@ force_default() {
   flush_cache
   iptables -t nat -F POSTROUTING
   iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
-  log "⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
+  log "⚙️ Failover → Ruta forzada a $dev ($gw) con NAT actualizado"
 }
 
 # ───────────────────────────────
-# ESTADOS INICIALES
+# Estados iniciales
 # ───────────────────────────────
 ISP1_STATE=INIT
 ISP2_STATE=INIT
@@ -88,7 +93,7 @@ log "   🟦 ISP1 → $FIRST_DEV ($FIRST_GATEWAY)"
 log "   🟩 ISP2 → $SECOND_DEV ($SECOND_GATEWAY)"
 
 # ───────────────────────────────
-# LOOP PRINCIPAL
+# Bucle principal
 # ───────────────────────────────
 while true; do
   # Verificar ISP1
@@ -123,7 +128,7 @@ while true; do
     }
   fi
 
-  # Decidir comportamiento
+  # Decisiones
   case "$ISP1_STATE-$ISP2_STATE" in
     UP-UP)     apply_multipath ;;
     UP-DOWN)   force_default "$FIRST_GATEWAY" "$FIRST_DEV" ;;
