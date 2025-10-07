@@ -102,66 +102,53 @@ while IFS= read -r raw; do
   MARK=$((MARK+1))
 done < "$RULES_FILE"
 
-# Reglas por defecto
-iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SUBRED_I" -p tcp -m multiport --dports 80,443 -j MARK --set-mark 220
-ip rule add fwmark 220 table $FIRST_TABLE priority 220
-echo 220 >> "$RUN_DIR/marks_isp1"
-
-iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SUBRED_I" -j MARK --set-mark 221
-ip rule add fwmark 221 table $SECOND_TABLE priority 221
-echo 221 >> "$RUN_DIR/marks_isp2"
-
 # =============================
-# 🚦 APLICAR ANCHO DE BANDA REAL (Traffic Control)
+# 🚦 FUNCIÓN DE ACTUALIZACIÓN DE ANCHO DE BANDA
 # =============================
-BANDWIDTH_FILE="$CFG_DIR/bandwidth.conf"
+apply_bandwidth_limits() {
+  local BW_FILE="$CFG_DIR/bandwidth.conf"
+  local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
 
-if [[ -f "$BANDWIDTH_FILE" ]]; then
-  echo "[TC] Aplicando límites de ancho de banda según $BANDWIDTH_FILE"
+  if [[ ! -x "$TC_BIN" ]]; then
+    echo "[TC] ❌ tc no encontrado"; return
+  fi
 
-  tc qdisc del dev "$FIRST_DEV" root 2>/dev/null || true
-  tc qdisc del dev "$SECOND_DEV" root 2>/dev/null || true
-  tc qdisc del dev "$LAN_DEV" root 2>/dev/null || true
-
-  tc qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
-  tc qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
-  tc qdisc add dev "$LAN_DEV" root handle 1: htb default 10
-
-  # Espera breve para evitar fallos por ejecución simultánea
+  echo "[TC] Reaplicando límites de ancho de banda..."
+  "$TC_BIN" qdisc del dev "$FIRST_DEV" root 2>/dev/null || true
+  "$TC_BIN" qdisc del dev "$SECOND_DEV" root 2>/dev/null || true
+  "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
   sleep 1
 
-  first_class_id=10
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
     UP="$(echo "$UP" | tr -d '[:space:]')"
     DW="$(echo "$DW" | tr -d '[:space:]')"
     [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
 
-    if [[ "$ISP" == "ISP1" ]]; then
-      IFACE="$FIRST_DEV"
-    elif [[ "$ISP" == "ISP2" ]]; then
-      IFACE="$SECOND_DEV"
-    else
-      echo "[TC] ISP desconocido: $ISP"
-      continue
-    fi
+    [[ "$ISP" == "ISP1" ]] && IFACE="$FIRST_DEV" || IFACE="$SECOND_DEV"
+    echo "[TC] $ISP → $IFACE: UP=${UP}Kbit DW=${DW}Kbit"
+    "$TC_BIN" class add dev "$IFACE" parent 1: classid 1:1 htb rate "${UP}Kbit" ceil "${UP}Kbit"
+    "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:2 htb rate "${DW}Kbit" ceil "${DW}Kbit"
+  done < "$BW_FILE"
 
-    up_id=$((first_class_id + 1))
-    down_id=$((first_class_id + 2))
+  echo "[TC] ✅ Límites aplicados correctamente."
+}
 
-    echo "[TC] ➕ Configurando $ISP ($IFACE) UP=${UP}kbps DW=${DW}kbps"
-    tc class add dev "$IFACE" parent 1: classid 1:$up_id htb rate "${UP}kbps" ceil "${UP}kbps"
-    tc class add dev "$LAN_DEV" parent 1: classid 1:$down_id htb rate "${DW}kbps" ceil "${DW}kbps"
+apply_bandwidth_limits
 
-    tc filter add dev "$IFACE" protocol ip parent 1:0 prio 1 u32 match ip src "$SUBRED_I" flowid 1:$up_id
-    tc filter add dev "$LAN_DEV" protocol ip parent 1:0 prio 1 u32 match ip dst "$SUBRED_I" flowid 1:$down_id
+# =============================
+# ⏱️ MONITOREO DE CAMBIOS DE ARCHIVO
+# =============================
+echo "[WATCH] Monitoreando cambios en bandwidth.conf..."
+LAST_HASH=""
 
-    first_class_id=$((first_class_id + 2))
-  done < "$BANDWIDTH_FILE"
-
-  echo "[TC] ✅ Límites de ancho de banda aplicados correctamente."
-else
-  echo "[TC] ⚠️ No se encontró el archivo $BANDWIDTH_FILE, se omite limitación."
-fi
-
-echo "new-load-conf: ✅ OK (LAN=$LAN_DEV, ISP1=$FIRST_DEV, ISP2=$SECOND_DEV)"
+while true; do
+  CURRENT_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
+  if [[ "$CURRENT_HASH" != "$LAST_HASH" && -n "$CURRENT_HASH" ]]; then
+    echo "[WATCH] 🔁 Cambio detectado en bandwidth.conf, aplicando nuevos límites..."
+    apply_bandwidth_limits
+    LAST_HASH="$CURRENT_HASH"
+  fi
+  sleep 5
+done

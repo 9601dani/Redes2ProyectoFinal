@@ -40,7 +40,6 @@ get_gw_for_dev() {
   fi
 }
 
-# NAT coherente con SUBRED_I (igual que en new-load-conf)
 nat_only() {
   local dev="$1"
   iptables -t nat -F POSTROUTING
@@ -59,82 +58,51 @@ nat_both() {
 ping_test() {
   local dev="$1"
   local gw; gw="$(get_gw_for_dev "$dev")"
-
-  # Asegura ruta on-link al gateway (no requiere default)
   ip -4 route replace "$gw" dev "$dev" scope link >/dev/null 2>&1
-
-  # Reachability del gateway
   ping -I "$dev" -c1 -W1 "$gw" >/dev/null 2>&1 || return 1
-
-  # Salida a internet usando el gateway
   for ipt in "${TEST_IPS[@]}"; do
     ip -4 route replace "$ipt" via "$gw" dev "$dev" >/dev/null 2>&1
     ping -I "$dev" -c1 -W1 "$ipt" >/dev/null 2>&1 && return 0
   done
-
   return 1
 }
 
-# ---- NUEVO: cálculo de pesos desde bandwidth.conf ----
+# =========================================================
+# 🧮 LECTURA DE PESOS DESDE bandwidth.conf
+# =========================================================
 read_bandwidth_weights() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
-  W1=1
-  W2=1
-
-  # Defaults por si no hay archivo
-  local BW1=1000
-  local BW2=1000
-
+  W1=1; W2=1
   if [[ -f "$BW_FILE" ]]; then
+    local BW1=0 BW2=0
     while IFS=',' read -r ISP UP DW; do
-      # limpiar espacios
       ISP="$(echo "$ISP" | tr -d '[:space:]')"
       UP="$(echo "$UP" | tr -d '[:space:]')"
       DW="$(echo "$DW" | tr -d '[:space:]')"
       [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
-
-      local TOTAL=0
-      # Maneja posibles vacíos con 0
-      [[ -n "$UP" ]] && TOTAL=$((TOTAL + UP))
-      [[ -n "$DW" ]] && TOTAL=$((TOTAL + DW))
-
-      case "$ISP" in
-        ISP1) BW1=$(( TOTAL > 0 ? TOTAL : 1000 )) ;;
-        ISP2) BW2=$(( TOTAL > 0 ? TOTAL : 1000 )) ;;
-      esac
+      local TOTAL=$((UP + DW))
+      [[ "$ISP" == "ISP1" ]] && BW1=$TOTAL
+      [[ "$ISP" == "ISP2" ]] && BW2=$TOTAL
     done < "$BW_FILE"
-  else
-    log "⚠️ No se encontró $BW_FILE, usando pesos 1:1"
+    local MIN_BW=$(( BW1 < BW2 ? BW1 : BW2 ))
+    [[ $MIN_BW -lt 1 ]] && MIN_BW=1
+    W1=$(( BW1 / MIN_BW ))
+    W2=$(( BW2 / MIN_BW ))
   fi
-
-  # Evitar cero y normalizar
-  local MIN_BW=$(( BW1 < BW2 ? BW1 : BW2 ))
-  [[ $MIN_BW -lt 1 ]] && MIN_BW=1
-
-  W1=$(( BW1 / MIN_BW ))
-  W2=$(( BW2 / MIN_BW ))
-  [[ $W1 -lt 1 ]] && W1=1
-  [[ $W2 -lt 1 ]] && W2=1
-
-  # Cap superior razonable para evitar warnings (kernel permite hasta 256)
-  [[ $W1 -gt 256 ]] && W1=256
-  [[ $W2 -gt 256 ]] && W2=256
-
-  log "📊 Pesos (según bandwidth.conf: BW1=$BW1 BW2=$BW2) → ISP1=$W1 ISP2=$W2"
 }
 
+# =========================================================
+# ⚙️ APLICAR MULTIPATH SEGÚN PESOS
+# =========================================================
 apply_multipath() {
-  # Calcula pesos antes de aplicar multipath
   read_bandwidth_weights
-
   ip -4 route replace default \
     nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
-
   nat_both
   flush_cache
   clear_conntrack
-  log "✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV (probabilidad proporcional al ancho de banda)"
+  log "✅ Multipath aplicado (ISP1=$W1, ISP2=$W2)"
 }
 
 force_default() {
@@ -146,17 +114,23 @@ force_default() {
   log "⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
 }
 
-# Estados iniciales
+# =========================================================
+# 🔄 ESTADOS INICIALES
+# =========================================================
 ISP1_STATE=INIT
 ISP2_STATE=INIT
 PREV_STATE="INIT-INIT"
 ISP1_FAILS=0; ISP2_FAILS=0
 ISP1_OKS=0; ISP2_OKS=0
+BW_HASH_LAST=""
 
 log "🚀 Balanceador iniciado"
 log "   🟦 ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
 log "   🟩 ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
 
+# =========================================================
+# 🔁 LOOP PRINCIPAL
+# =========================================================
 while true; do
   # ISP1
   if link_up "$FIRST_DEV" && ping_test "$FIRST_DEV"; then
@@ -192,29 +166,30 @@ while true; do
 
   if [[ "$CURRENT_STATE" != "$PREV_STATE" ]]; then
     log "📡 Cambio de estado: $PREV_STATE → $CURRENT_STATE"
-
     case "$CURRENT_STATE" in
       UP-UP)
-        # Ambos arriba → multipath con pesos por bandwidth.conf
-        apply_multipath
-        ;;
+        apply_multipath ;;
       UP-DOWN)
-        # Solo ISP1 → ruta forzada por ISP1
-        force_default "$FIRST_GATEWAY" "$FIRST_DEV"
-        ;;
+        force_default "$FIRST_GATEWAY" "$FIRST_DEV" ;;
       DOWN-UP)
-        # Solo ISP2 → ruta forzada por ISP2
-        force_default "$SECOND_GATEWAY" "$SECOND_DEV"
-        ;;
+        force_default "$SECOND_GATEWAY" "$SECOND_DEV" ;;
       DOWN-DOWN)
-        # Ninguno disponible
         ip -4 route del default 2>/dev/null || true
         flush_cache
         clear_conntrack
-        log "⚠️ Sin rutas disponibles - Ambos ISPs caídos"
-        ;;
+        log "⚠️ Sin rutas disponibles - Ambos ISPs caídos" ;;
     esac
     PREV_STATE="$CURRENT_STATE"
+  fi
+
+  # =========================================================
+  # 🔎 DETECTAR CAMBIOS EN bandwidth.conf
+  # =========================================================
+  BW_HASH_NEW=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
+  if [[ "$BW_HASH_NEW" != "$BW_HASH_LAST" && -n "$BW_HASH_NEW" ]]; then
+    log "🔁 Cambio detectado en bandwidth.conf — recalculando pesos..."
+    apply_multipath
+    BW_HASH_LAST="$BW_HASH_NEW"
   fi
 
   sleep "$CHECK_INTERVAL"
