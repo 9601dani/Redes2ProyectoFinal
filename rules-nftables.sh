@@ -56,8 +56,6 @@ nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.
 
 nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
-
-
 nft add table ip nat
 nft add chain ip nat prerouting { type nat hook prerouting priority 0 \;} 
 nft add chain ip nat postrouting { type nat hook postrouting priority 100\; policy accept\; }
@@ -66,5 +64,9 @@ nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
 
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8
+
+# NAT para SSH desde Admin a Zabbix
+nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport 22 dnat to 192.168.30.2:22 comment \"Admin SSH to Zabbix\"
+nft add rule ip nat postrouting oifname "vlan30" ip daddr 192.168.30.2 tcp dport 22 snat to 192.168.30.1 comment \"SNAT for Admin SSH to Zabbix\"
 
 echo "Configuración completada"
