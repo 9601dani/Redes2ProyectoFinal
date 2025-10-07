@@ -8,7 +8,9 @@ echo "[LB] Iniciando script run-lb.sh..."
 echo "[LB] Base: $BASE"
 echo "[LB] Log:  $LOG"
 
-# Limpiar log anterior
+# ==========================
+# 🧹 LIMPIAR LOG ANTERIOR
+# ==========================
 : > "$LOG"
 
 # ==========================
@@ -17,6 +19,16 @@ echo "[LB] Log:  $LOG"
 echo "[LB] Aplicando configuración base..."
 # Ejecutar configuración inicial y monitor de ancho de banda en segundo plano
 nohup bash "$BASE/new-load-conf.sh" >>"$LOG" 2>&1 &
+
+# ==========================
+# 🔓 ABRIR PUERTOS FIREWALL
+# ==========================
+if [[ -f "$BASE/open-ports.sh" ]]; then
+  echo "[LB] Habilitando puertos 22 (SSH) y 10050 (Zabbix)..."
+  bash "$BASE/open-ports.sh" >>"$LOG" 2>&1
+else
+  echo "[LB][WARN] No se encontró open-ports.sh, omitiendo apertura de puertos." >>"$LOG"
+fi
 
 # ==========================
 # 🧹 DETENER INSTANCIAS PREVIAS
@@ -51,8 +63,8 @@ fi
 # ==========================
 echo
 echo "[LB] Procesos activos:"
-ps -eo pid,cmd | grep -E "new-load-conf|load-balancer.sh" | grep -v grep || echo "Ninguno"
+ps -eo pid,cmd | grep -E "new-load-conf|load-balancer.sh|open-ports.sh" | grep -v grep || echo "Ninguno"
 
 echo
-echo "[LB] ✅ Sistema de balanceo y failover ejecutándose en segundo plano."
+echo "[LB] ✅ Sistema de balanceo, failover y firewall ejecutándose en segundo plano."
 echo "[LB] Puedes seguir usando la terminal con normalidad."

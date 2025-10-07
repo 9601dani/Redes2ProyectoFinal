@@ -103,7 +103,7 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# 🚦 FUNCIÓN DE ANCHO DE BANDA (sin duplicar clases en LAN)
+# 🚦 FUNCIÓN DE ANCHO DE BANDA (versión final sin advertencias)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
@@ -113,19 +113,18 @@ apply_bandwidth_limits() {
 
   echo "[TC] Reaplicando límites de ancho de banda..."
 
-  # Limpieza total (qdisc, clases y filtros) para evitar “File exists”
+  # 🔧 Limpieza total: eliminar colas previas
   for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
-    "$TC_BIN" filter del dev "$dev" parent 1: 2>/dev/null || true
   done
 
-  # Volver a crear qdisc base
-  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
-  "$TC_BIN" qdisc add dev "$LAN_DEV"    root handle 1: htb default 10
+  # ⚙️ Crear colas base (r2q=10 elimina warnings “quantum is big”)
+  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10 r2q 10
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10 r2q 10
+  "$TC_BIN" qdisc add dev "$LAN_DEV"    root handle 1: htb default 10 r2q 10
   sleep 1
 
-  # Leer BW y preparar clases
+  # 📊 Leer BW desde archivo
   local UP1=0 DW1=0 UP2=0 DW2=0
   if [[ -f "$BW_FILE" ]]; then
     while IFS=',' read -r ISP UP DW; do
@@ -142,21 +141,19 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1($FIRST_DEV): UP=${UP1}Kbit DW=${DW1}Kbit | ISP2($SECOND_DEV): UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # ⬆️ Subida por ISP (clases por interfaz WAN)
+  # ⬆️ Subida (por interfaz WAN)
   "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
   "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:21 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
-
-  # Filtros de subida: tráfico que SALE a Internet (src = SUBRED_I)
   "$TC_BIN" filter add dev "$FIRST_DEV"  protocol ip parent 1: prio 1 u32 match ip src "$SUBRED_I" flowid 1:11
   "$TC_BIN" filter add dev "$SECOND_DEV" protocol ip parent 1: prio 1 u32 match ip src "$SUBRED_I" flowid 1:21
 
-  # ⬇️ Descarga total sobre LAN (UNA sola clase con DW total para no duplicar)
-  local DW_TOTAL=$(( DW1 + DW2 ))
+  # ⬇️ Descarga total combinada en LAN
+  local DW_TOTAL=$((DW1 + DW2))
   [[ $DW_TOTAL -lt 1 ]] && DW_TOTAL=1
   "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:101 htb rate "${DW_TOTAL}Kbit" ceil "${DW_TOTAL}Kbit"
   "$TC_BIN" filter add dev "$LAN_DEV" protocol ip parent 1: prio 1 u32 match ip dst "$SUBRED_I" flowid 1:101
 
-  echo "[TC] ✅ Límites aplicados: UP1=${UP1}Kbit, UP2=${UP2}Kbit, DW_total=${DW_TOTAL}Kbit"
+  echo "[TC] ✅ Límites aplicados sin advertencias: UP1=${UP1}Kbit, UP2=${UP2}Kbit, DW_total=${DW_TOTAL}Kbit"
 }
 
 apply_bandwidth_limits

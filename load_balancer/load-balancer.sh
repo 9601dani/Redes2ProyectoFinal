@@ -60,7 +60,6 @@ ping_test() {
   local gw; gw="$(get_gw_for_dev "$dev")"
 
   ip -4 route replace "$gw" dev "$dev" scope link >/dev/null 2>&1
-
   ping -I "$dev" -c1 -W1 "$gw" >/dev/null 2>&1 || return 1
 
   for ipt in "${TEST_IPS[@]}"; do
@@ -72,7 +71,7 @@ ping_test() {
 }
 
 # ============================
-# ⚖️ Cálculo de pesos dinámicos
+# ⚖️ Cálculo de pesos dinámicos extendido
 # ============================
 get_dynamic_weights() {
   local bw_file="$CFG_DIR/bandwidth.conf"
@@ -90,6 +89,9 @@ get_dynamic_weights() {
     done < "$bw_file"
   fi
 
+  # Mostrar valores base en log
+  log "📏 Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
+
   # Calcular pesos proporcionales
   local sum=$((up1 + up2))
   [[ $sum -eq 0 ]] && sum=1
@@ -97,6 +99,11 @@ get_dynamic_weights() {
   local w2=$(( (up2 * 10) / sum ))
   [[ $w1 -lt 1 ]] && w1=1
   [[ $w2 -lt 1 ]] && w2=1
+
+  # Log visual con barras de proporción
+  local bars1=$(printf "%${w1}s" | tr ' ' '█')
+  local bars2=$(printf "%${w2}s" | tr ' ' '█')
+  log "⚖️ Pesos actualizados dinámicamente → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
 
   echo "$w1 $w2"
 }
