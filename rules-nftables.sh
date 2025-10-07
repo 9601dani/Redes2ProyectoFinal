@@ -44,6 +44,10 @@ nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan40" ip saddr 10.1.1.2 ip daddr 192.168.40.2 accept comment \"Proxy to WordPress\"
 nft add rule inet filter forward iifname "vlan40" oifname "enx00e04c36037b" ip saddr 192.168.40.2 ip daddr 10.1.1.2 accept comment \"WordPress to Proxy\"
 
+# Proxy to Zabbix (ida y vuelta)
+nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan30" ip saddr 10.1.1.2 ip daddr 192.168.30.2 accept comment \"Proxy to Zabbix\"
+nft add rule inet filter forward iifname "vlan30" oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 accept comment \"Zabbix to Proxy\"
+
 echo "Cargar IPs permitidas (excepto hacia Zabbix)"
 counter=1
 while IFS= read -r ip; do
