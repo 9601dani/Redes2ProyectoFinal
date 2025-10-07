@@ -40,7 +40,7 @@ done < $ACCESS_MAC
 
 echo "Aplicando reglas de acceso"
 
-nft add rule inet filter forward iifname "vlan10" oifname "vlan30" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
+nft add rule inet filter forward iifname "vlan10" oifname "vlan30" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" oifname "vlan40" ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
 nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport { 80, 443 } accept comment \"Admin HTTP/HTTPS Internet\"
