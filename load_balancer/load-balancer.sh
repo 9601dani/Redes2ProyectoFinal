@@ -89,7 +89,7 @@ get_dynamic_weights() {
     done < "$bw_file"
   fi
 
-  # Mostrar valores base en log
+  # Mostrar valores base
   log "📏 Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
 
   # Calcular pesos proporcionales
@@ -100,10 +100,10 @@ get_dynamic_weights() {
   [[ $w1 -lt 1 ]] && w1=1
   [[ $w2 -lt 1 ]] && w2=1
 
-  # Log visual con barras de proporción
+  # Log visual con barras
   local bars1=$(printf "%${w1}s" | tr ' ' '█')
   local bars2=$(printf "%${w2}s" | tr ' ' '█')
-  log "⚖️ Pesos actualizados dinámicamente → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
+  log "⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
 
   echo "$w1 $w2"
 }
@@ -139,6 +139,7 @@ ISP2_STATE=INIT
 PREV_STATE="INIT-INIT"
 ISP1_FAILS=0; ISP2_FAILS=0
 ISP1_OKS=0; ISP2_OKS=0
+LAST_BW_HASH=""
 
 log "🚀 Balanceador iniciado"
 log "   🟦 ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
@@ -148,6 +149,17 @@ log "   🟩 ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
 # 🔁 Bucle principal
 # ============================
 while true; do
+  # 🔍 Monitoreo de cambios en bandwidth.conf
+  if [[ -f "$CFG_DIR/bandwidth.conf" ]]; then
+    CURRENT_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" | awk '{print $1}')
+    if [[ "$CURRENT_BW_HASH" != "$LAST_BW_HASH" && -n "$CURRENT_BW_HASH" ]]; then
+      log "[WATCH] 🔁 Cambio detectado en bandwidth.conf, recalculando pesos..."
+      apply_multipath
+      LAST_BW_HASH="$CURRENT_BW_HASH"
+    fi
+  fi
+
+  # 🔹 ISP1 check
   if link_up "$FIRST_DEV" && ping_test "$FIRST_DEV"; then
     ((ISP1_OKS++)); ISP1_FAILS=0
     if [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]]; then
@@ -162,6 +174,7 @@ while true; do
     fi
   fi
 
+  # 🔹 ISP2 check
   if link_up "$SECOND_DEV" && ping_test "$SECOND_DEV"; then
     ((ISP2_OKS++)); ISP2_FAILS=0
     if [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]]; then
