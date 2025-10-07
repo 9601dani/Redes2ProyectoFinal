@@ -89,10 +89,8 @@ get_dynamic_weights() {
     done < "$bw_file"
   fi
 
-  # Mostrar valores base
   log "📏 Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
 
-  # Calcular pesos proporcionales
   local sum=$((up1 + up2))
   [[ $sum -eq 0 ]] && sum=1
   local w1=$(( (up1 * 10) / sum ))
@@ -100,7 +98,6 @@ get_dynamic_weights() {
   [[ $w1 -lt 1 ]] && w1=1
   [[ $w2 -lt 1 ]] && w2=1
 
-  # Log visual con barras
   local bars1=$(printf "%${w1}s" | tr ' ' '█')
   local bars2=$(printf "%${w2}s" | tr ' ' '█')
   log "⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
@@ -108,18 +105,57 @@ get_dynamic_weights() {
   echo "$w1 $w2"
 }
 
+# ============================
+# 🚦 Aplicar multipath con validación y log extendido
+# ============================
 apply_multipath() {
   read W1 W2 <<<"$(get_dynamic_weights)"
 
-  ip -4 route replace default \
+  # Evitar pesos nulos o inválidos
+  [[ -z "$W1" || -z "$W2" || "$W1" -le 0 || "$W2" -le 0 ]] && {
+    log "⚠️ Pesos inválidos detectados (W1=$W1, W2=$W2). Se omite actualización de rutas."
+    return
+  }
+
+  if ip -4 route replace default \
     nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
-    nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
+    nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2" 2>/tmp/ip_error.log; then
 
-  nat_both
-  flush_cache
-  clear_conntrack
+    nat_both
+    flush_cache
+    clear_conntrack
 
-  log "✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV (W1=$W1, W2=$W2)"
+    local bw_file="$CFG_DIR/bandwidth.conf"
+    local up1=0 up2=0 dw1=0 dw2=0
+    if [[ -f "$bw_file" ]]; then
+      while IFS=',' read -r ISP UP DW; do
+        ISP="$(echo "$ISP" | tr -d '[:space:]')"
+        UP="$(echo "$UP" | tr -d '[:space:]')"
+        DW="$(echo "$DW" | tr -d '[:space:]')"
+        [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
+        [[ "$ISP" == "ISP1" ]] && { up1=$UP; dw1=$DW; }
+        [[ "$ISP" == "ISP2" ]] && { up2=$UP; dw2=$DW; }
+      done < "$bw_file"
+    fi
+
+    log "✅ Multipath aplicado correctamente entre $FIRST_DEV y $SECOND_DEV"
+    log "📊 Pesos actuales → W1=$W1 W2=$W2"
+    log "📈 Ancho de banda leído: ISP1=${up1}kbps↑/${dw1}kbps↓ ISP2=${up2}kbps↑/${dw2}kbps↓"
+
+    # 🖥️ Monitor visual directo en consola
+    echo -e "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo -e "🛰️  ESTADO DE RUTEO Y PESOS DINÁMICOS"
+    echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    printf "🟦 ISP1 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$FIRST_DEV" "$up1" "$dw1" "$W1"
+    printf "🟩 ISP2 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$SECOND_DEV" "$up2" "$dw2" "$W2"
+    echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+
+  else
+    local err
+    err=$(cat /tmp/ip_error.log)
+    log "⚠️ Error al aplicar multipath → $err"
+    log "🛑 No se pudo actualizar la ruta con los pesos (W1=$W1, W2=$W2)"
+  fi
 }
 
 force_default() {
@@ -149,7 +185,7 @@ log "   🟩 ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
 # 🔁 Bucle principal
 # ============================
 while true; do
-  # 🔍 Monitoreo de cambios en bandwidth.conf
+  # Monitorear cambios en bandwidth.conf
   if [[ -f "$CFG_DIR/bandwidth.conf" ]]; then
     CURRENT_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" | awk '{print $1}')
     if [[ "$CURRENT_BW_HASH" != "$LAST_BW_HASH" && -n "$CURRENT_BW_HASH" ]]; then
@@ -159,7 +195,7 @@ while true; do
     fi
   fi
 
-  # 🔹 ISP1 check
+  # ISP1
   if link_up "$FIRST_DEV" && ping_test "$FIRST_DEV"; then
     ((ISP1_OKS++)); ISP1_FAILS=0
     if [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]]; then
@@ -174,7 +210,7 @@ while true; do
     fi
   fi
 
-  # 🔹 ISP2 check
+  # ISP2
   if link_up "$SECOND_DEV" && ping_test "$SECOND_DEV"; then
     ((ISP2_OKS++)); ISP2_FAILS=0
     if [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]]; then
