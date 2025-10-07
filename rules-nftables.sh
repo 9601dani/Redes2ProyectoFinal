@@ -72,9 +72,16 @@ echo "Bloqueando NAT de clientes a Zabbix"
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 192.168.30.2 drop comment \"Block NAT clients to Zabbix\"
 nft add rule ip nat postrouting oifname "vlan30" ip saddr 192.168.20.0/24 drop comment \"Block SNAT clients to Zabbix\"
 
-#Bloquear Clientes hacia proxy
+#Bloquear Clientes y Zabbix hacia proxy
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.1.2 drop comment \"Block NAT clients to Proxy\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.1.2 drop comment \"Block SNAT clients to Proxy\"
+nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.1.2 drop comment \"Block NAT Zabbix to Proxy\"
+nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 drop comment \"Block SNAT Zabbix to Proxy\"
+
+#Bloquear Clientes hacia Sanchez
+# nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.2.2 drop comment \"Block NAT clients to Proxy\"
+# nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.2.2 drop comment \"Block SNAT clients to Proxy\"
+
 
 # Masquerade para tráfico saliente a Internet
 nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
