@@ -23,6 +23,11 @@ ip link set "$FIRST_DEV"  up
 ip link set "$SECOND_DEV" up
 ip link set "$LAN_DEV"    up
 
+# Evitar que el kernel "bypassee" las colas de tc
+for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
+  ethtool -K "$dev" gro off gso off tso off 2>/dev/null || true
+done
+
 sysctl -w net.ipv4.ip_forward=1 >/dev/null
 for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > "$f"; done
 
@@ -57,7 +62,7 @@ iptables -t mangle -F PREROUTING || true
 for p in {50..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
 # =============================
-# ⚙️ PARSER DE LB_rules.conf
+# ⚙️ PARSER DE LB_rules.conf (genera marks)
 # =============================
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 MARK=60
@@ -87,23 +92,29 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# 🚦 FUNCIÓN DE ANCHO DE BANDA CORREGIDA
+# 🚦 FUNCIÓN DE ANCHO DE BANDA (UP/DW con IFB y fwmarks)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] ❌ tc no encontrado"; return; }
 
-  echo "[TC] 🔁 Reaplicando límites de ancho de banda..."
+  echo "[TC] 🔁 Aplicando límites de ancho de banda…"
 
+  # 1) Limpieza previa total
   for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
+    "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
   done
+  modprobe ifb numifbs=2 2>/dev/null || true
+  ip link set ifb0 down 2>/dev/null || true
+  ip link set ifb1 down 2>/dev/null || true
+  ip link set ifb0 up   2>/dev/null || true
+  ip link set ifb1 up   2>/dev/null || true
+  "$TC_BIN" qdisc del dev ifb0 root 2>/dev/null || true
+  "$TC_BIN" qdisc del dev ifb1 root 2>/dev/null || true
 
-  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10 r2q 100
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10 r2q 100
-  "$TC_BIN" qdisc add dev "$LAN_DEV"    root handle 1: htb default 10 r2q 100
-
+  # 2) Leer BW (kbit)
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -115,23 +126,53 @@ apply_bandwidth_limits() {
       ISP2) UP2=$UP; DW2=$DW ;;
     esac
   done < "$BW_FILE"
+  echo "[TC] ISP1($FIRST_DEV): UP=${UP1}kbit  DW=${DW1}kbit | ISP2($SECOND_DEV): UP=${UP2}kbit  DW=${DW2}kbit"
 
-  echo "[TC] ISP1($FIRST_DEV): UP=${UP1}Kbit DW=${DW1}Kbit | ISP2($SECOND_DEV): UP=${UP2}Kbit DW=${DW2}Kbit"
+  # Parámetros HTB saludables
+  local CEIL1_UP=$(( UP1 + UP1/10 ))
+  local CEIL2_UP=$(( UP2 + UP2/10 ))
+  local CEIL1_DW=$(( DW1 + DW1/10 ))
+  local CEIL2_DW=$(( DW2 + DW2/10 ))
+  local BURST="32k"           # Puedes subir a 64k si tu CPU lo permite
+  local QUANTUM="1514"        # ~MTU para enlaces Ethernet comunes
 
-  "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "$((UP1 + UP1/10))Kbit"
-  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:21 htb rate "${UP2}Kbit" ceil "$((UP2 + UP2/10))Kbit"
-  "$TC_BIN" qdisc add dev "$FIRST_DEV"  parent 1:11 handle 111: fq_codel
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" parent 1:21 handle 121: fq_codel
+  # 3) UPLOAD (egress) en cada WAN — HTB + fq_codel
+  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10
+  "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:10 htb rate "${UP1}kbit" ceil "${CEIL1_UP}kbit" burst $BURST quantum $QUANTUM
+  "$TC_BIN" qdisc add dev "$FIRST_DEV"  parent 1:10 handle 110: fq_codel
 
-  local DW_TOTAL=$(( DW1 + DW2 ))
-  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:101 htb rate "${DW_TOTAL}Kbit" ceil "$((DW_TOTAL + DW_TOTAL/10))Kbit"
-  "$TC_BIN" qdisc add dev "$LAN_DEV" parent 1:101 handle 1011: fq_codel
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 2: htb default 20
+  "$TC_BIN" class add dev "$SECOND_DEV" parent 2: classid 2:20 htb rate "${UP2}kbit" ceil "${CEIL2_UP}kbit" burst $BURST quantum $QUANTUM
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" parent 2:20 handle 220: fq_codel
 
-  # Forzar tráfico a pasar por las colas
-  "$TC_BIN" filter add dev "$FIRST_DEV"  parent 1: protocol ip prio 1 u32 match ip src 0.0.0.0/0 flowid 1:11
-  "$TC_BIN" filter add dev "$SECOND_DEV" parent 1: protocol ip prio 1 u32 match ip src 0.0.0.0/0 flowid 1:21
+  # 3.1) Enlazar fwmarks -> clases (integración real con tus marcas)
+  if [[ -s "$RUN_DIR/marks_isp1" ]]; then
+    while read -r mark; do
+      [[ -n "$mark" ]] && "$TC_BIN" filter add dev "$FIRST_DEV"  parent 1: protocol ip prio 10 handle "$mark" fw flowid 1:10
+    done < "$RUN_DIR/marks_isp1"
+  fi
+  if [[ -s "$RUN_DIR/marks_isp2" ]]; then
+    while read -r mark; do
+      [[ -n "$mark" ]] && "$TC_BIN" filter add dev "$SECOND_DEV" parent 2: protocol ip prio 10 handle "$mark" fw flowid 2:20
+    done < "$RUN_DIR/marks_isp2"
+  fi
 
-  echo "[TC] ✅ Límites aplicados y filtros activos (trafico forzado a HTB)"
+  # 4) DOWNLOAD (ingress) — redirigir a IFB y moldear ahí por ISP
+  "$TC_BIN" qdisc add dev "$FIRST_DEV"  handle ffff: ingress
+  "$TC_BIN" filter add dev "$FIRST_DEV"  parent ffff: protocol all u32 match u32 0 0 action mirred egress redirect dev ifb0
+
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+  "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol all u32 match u32 0 0 action mirred egress redirect dev ifb1
+
+  "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
+  "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}kbit" ceil "${CEIL1_DW}kbit" burst $BURST quantum $QUANTUM
+  "$TC_BIN" qdisc add dev ifb0 parent 1:10 handle 310: fq_codel
+
+  "$TC_BIN" qdisc add dev ifb1 root handle 2: htb default 20
+  "$TC_BIN" class add dev ifb1 parent 2: classid 2:20 htb rate "${DW2}kbit" ceil "${CEIL2_DW}kbit" burst $BURST quantum $QUANTUM
+  "$TC_BIN" qdisc add dev ifb1 parent 2:20 handle 320: fq_codel
+
+  echo "[TC] ✅ UP/DW aplicados: HTB+fq_codel (fwmarks en upload; IFB en download por ISP)"
 }
 
 apply_bandwidth_limits
@@ -141,7 +182,6 @@ apply_bandwidth_limits
 # =============================
 echo "[WATCH] Monitoreando cambios en bandwidth.conf..."
 LAST_HASH=""
-
 while true; do
   CURRENT_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
   if [[ "$CURRENT_HASH" != "$LAST_HASH" && -n "$CURRENT_HASH" ]]; then
