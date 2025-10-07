@@ -114,10 +114,17 @@ apply_bandwidth_limits() {
   fi
 
   echo "[TC] Reaplicando límites de ancho de banda..."
-  "$TC_BIN" qdisc del dev "$FIRST_DEV" root 2>/dev/null || true
-  "$TC_BIN" qdisc del dev "$SECOND_DEV" root 2>/dev/null || true
+
+  # 🔧 Eliminar completamente reglas previas (para evitar “File exists”)
+  for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
+    "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
+    "$TC_BIN" class del dev "$dev" parent 1: classid 1:1 2>/dev/null || true
+    "$TC_BIN" class del dev "$dev" parent 1: classid 1:2 2>/dev/null || true
+  done
+
   "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
   "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
+  "$TC_BIN" qdisc add dev "$LAN_DEV" root handle 1: htb default 10
   sleep 1
 
   while IFS=',' read -r ISP UP DW; do
