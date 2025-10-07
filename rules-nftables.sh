@@ -52,8 +52,8 @@ nft add rule inet filter forward iifname "vlan20" oifname "vlan40" ip saddr 192.
 
 nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } drop comment \"Block clients to zabbix\"
 
-nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 tcp dport 22 drop comment \"Block clients SSH to zabbix\"
-nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } drop comment \"Block clients to zabbix\"
+nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip saddr 192.168.20.0/24 ip daddr 192.168.30.2 tcp dport 22 drop comment \"Block clients SSH to zabbix\"
+nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip saddr 192.168.20.0/24 ip daddr 192.168.30.2 tcp dport { 80, 443, 10050, 10051 } drop comment \"Block clients to zabbix\"
 
 nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Zabbix to wordpress monitoring\"
 
