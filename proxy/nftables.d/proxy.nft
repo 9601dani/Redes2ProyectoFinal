@@ -31,6 +31,7 @@ table ip filter {
 		ct state established,related accept
 
 	        iif "enp55s0" oifname "enx00e04c360054" accept
+		iif "enp55s0" tcp dport {80,443,22,10050,10051} accept
 		iif "enp55s0" oifname "enx00e04c360054" ip protocol icmp accept
     	}
 }
