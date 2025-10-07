@@ -41,7 +41,7 @@ nft add rule inet filter forward iifname "vlan20" oifname "vlan40" ip saddr 192.
 nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Zabbix to wordpress monitoring\"
 
 # Proxi to Wordpress
-nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan40" ip saddr 10.1.1.2 tcp dport 53 accept comment \"Proxi to Wordpress\"
+nft add rule inet filter forward iifname "enx00e04c36037b" oifname "enx00e0436008b" ip proocol icmp accept comment \"Proxi to Wordpress\"
 
 echo "Cargar IPs permitidas (excepto hacia Zabbix)"
 counter=1
