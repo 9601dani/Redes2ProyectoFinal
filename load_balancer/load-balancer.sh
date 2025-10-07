@@ -75,7 +75,7 @@ ping_test() {
 # ============================
 get_dynamic_weights() {
   local bw_file="$CFG_DIR/bandwidth.conf"
-  local up1=512 up2=512 # Valores por defecto
+  local up1=512 up2=512
 
   if [[ -f "$bw_file" ]]; then
     while IFS=',' read -r ISP UP DW; do
@@ -89,8 +89,7 @@ get_dynamic_weights() {
     done < "$bw_file"
   fi
 
-  log "📏 Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
-
+  # Calcular pesos proporcionales
   local sum=$((up1 + up2))
   [[ $sum -eq 0 ]] && sum=1
   local w1=$(( (up1 * 10) / sum ))
@@ -98,10 +97,15 @@ get_dynamic_weights() {
   [[ $w1 -lt 1 ]] && w1=1
   [[ $w2 -lt 1 ]] && w2=1
 
-  local bars1=$(printf "%${w1}s" | tr ' ' '█')
-  local bars2=$(printf "%${w2}s" | tr ' ' '█')
-  log "⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
+  # Log (solo a stderr, no a stdout)
+  {
+    echo "$(date '+%F %T') 📏 Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
+    local bars1=$(printf "%${w1}s" | tr ' ' '█')
+    local bars2=$(printf "%${w2}s" | tr ' ' '█')
+    echo "$(date '+%F %T') ⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
+  } >&2
 
+  # Solo devolver los valores crudos para read
   echo "$w1 $w2"
 }
 
