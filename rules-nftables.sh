@@ -66,7 +66,7 @@ nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8
 
 # NAT para SSH desde Admin a Zabbix
-nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport 22 dnat to 192.168.30.2:22 comment \"Admin SSH to Zabbix\"
-nft add rule ip nat postrouting oifname "vlan30" ip daddr 192.168.30.2 tcp dport 22 snat to 192.168.30.1 comment \"SNAT for Admin SSH to Zabbix\"
+# nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport 22 dnat to 192.168.30.2:22 comment \"Admin SSH to Zabbix\"
+# nft add rule ip nat postrouting oifname "vlan30" ip daddr 192.168.30.2 tcp dport 22 snat to 192.168.30.1 comment \"SNAT for Admin SSH to Zabbix\"
 
 echo "Configuración completada"
