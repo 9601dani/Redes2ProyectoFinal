@@ -87,6 +87,16 @@ nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.2.2 drop comment \"Block NAT clients to LB\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.2.2 drop comment \"Block SNAT clients to LB\"
 
+#Bloquear Clientes hacia Firewall
+nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.3.2 drop comment \"Block NAT clients to LB\"
+nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.3.2 drop comment \"Block SNAT clients to LB\"
+nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.3.2 drop comment \"Block NAT clients to LB\"
+nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.3.2 drop comment \"Block SNAT clients to LB\"
+nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.4.2 drop comment \"Block NAT clients to LB\"
+nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.4.2 drop comment \"Block SNAT clients to LB\"
+nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.4.2 drop comment \"Block NAT clients to LB\"
+nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.4.2 drop comment \"Block SNAT clients to LB\"
+
 # Masquerade para tráfico saliente a Internet
 nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
 
