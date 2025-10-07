@@ -19,7 +19,7 @@ log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
 
 flush_cache() {
   ip route flush cache >/dev/null 2>&1 || true
-  ip neigh flush all >/dev/null 2>&1 || true
+  ip neigh flush all  >/dev/null 2>&1 || true
 }
 
 clear_conntrack() {
@@ -40,18 +40,19 @@ get_gw_for_dev() {
   fi
 }
 
+# NAT coherente con SUBRED_I (igual que en new-load-conf)
 nat_only() {
   local dev="$1"
   iptables -t nat -F POSTROUTING
-  iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || \
-  iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
+  iptables -t nat -C POSTROUTING -o "$dev" -s "$SUBRED_I" -j MASQUERADE 2>/dev/null || \
+  iptables -t nat -A POSTROUTING -o "$dev" -s "$SUBRED_I" -j MASQUERADE
 }
 
 nat_both() {
   iptables -t nat -F POSTROUTING
   for dev in "$FIRST_DEV" "$SECOND_DEV"; do
-    iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || \
-    iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
+    iptables -t nat -C POSTROUTING -o "$dev" -s "$SUBRED_I" -j MASQUERADE 2>/dev/null || \
+    iptables -t nat -A POSTROUTING -o "$dev" -s "$SUBRED_I" -j MASQUERADE
   done
 }
 
@@ -62,10 +63,10 @@ ping_test() {
   # Asegura ruta on-link al gateway (no requiere default)
   ip -4 route replace "$gw" dev "$dev" scope link >/dev/null 2>&1
 
-  # Primero: reachability del gateway
+  # Reachability del gateway
   ping -I "$dev" -c1 -W1 "$gw" >/dev/null 2>&1 || return 1
 
-  # Luego: salida a internet usando el gateway
+  # Salida a internet usando el gateway
   for ipt in "${TEST_IPS[@]}"; do
     ip -4 route replace "$ipt" via "$gw" dev "$dev" >/dev/null 2>&1
     ping -I "$dev" -c1 -W1 "$ipt" >/dev/null 2>&1 && return 0
@@ -74,14 +75,66 @@ ping_test() {
   return 1
 }
 
+# ---- NUEVO: cálculo de pesos desde bandwidth.conf ----
+read_bandwidth_weights() {
+  local BW_FILE="$CFG_DIR/bandwidth.conf"
+  W1=1
+  W2=1
+
+  # Defaults por si no hay archivo
+  local BW1=1000
+  local BW2=1000
+
+  if [[ -f "$BW_FILE" ]]; then
+    while IFS=',' read -r ISP UP DW; do
+      # limpiar espacios
+      ISP="$(echo "$ISP" | tr -d '[:space:]')"
+      UP="$(echo "$UP" | tr -d '[:space:]')"
+      DW="$(echo "$DW" | tr -d '[:space:]')"
+      [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
+
+      local TOTAL=0
+      # Maneja posibles vacíos con 0
+      [[ -n "$UP" ]] && TOTAL=$((TOTAL + UP))
+      [[ -n "$DW" ]] && TOTAL=$((TOTAL + DW))
+
+      case "$ISP" in
+        ISP1) BW1=$(( TOTAL > 0 ? TOTAL : 1000 )) ;;
+        ISP2) BW2=$(( TOTAL > 0 ? TOTAL : 1000 )) ;;
+      esac
+    done < "$BW_FILE"
+  else
+    log "⚠️ No se encontró $BW_FILE, usando pesos 1:1"
+  fi
+
+  # Evitar cero y normalizar
+  local MIN_BW=$(( BW1 < BW2 ? BW1 : BW2 ))
+  [[ $MIN_BW -lt 1 ]] && MIN_BW=1
+
+  W1=$(( BW1 / MIN_BW ))
+  W2=$(( BW2 / MIN_BW ))
+  [[ $W1 -lt 1 ]] && W1=1
+  [[ $W2 -lt 1 ]] && W2=1
+
+  # Cap superior razonable para evitar warnings (kernel permite hasta 256)
+  [[ $W1 -gt 256 ]] && W1=256
+  [[ $W2 -gt 256 ]] && W2=256
+
+  log "📊 Pesos (según bandwidth.conf: BW1=$BW1 BW2=$BW2) → ISP1=$W1 ISP2=$W2"
+}
+
 apply_multipath() {
+  # Calcula pesos antes de aplicar multipath
+  read_bandwidth_weights
+
   ip -4 route replace default \
-    nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight 1 \
-    nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 1
+    nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
+    nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
+
   nat_both
   flush_cache
   clear_conntrack
-  log "✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV (failback completo)"
+  log "✅ Multipath aplicado entre $FIRST_DEV y $SECOND_DEV (probabilidad proporcional al ancho de banda)"
 }
 
 force_default() {
@@ -138,19 +191,23 @@ while true; do
   CURRENT_STATE="$ISP1_STATE-$ISP2_STATE"
 
   if [[ "$CURRENT_STATE" != "$PREV_STATE" ]]; then
-    log "📊 Cambio de estado: $PREV_STATE → $CURRENT_STATE"
+    log "📡 Cambio de estado: $PREV_STATE → $CURRENT_STATE"
 
     case "$CURRENT_STATE" in
       UP-UP)
+        # Ambos arriba → multipath con pesos por bandwidth.conf
         apply_multipath
         ;;
       UP-DOWN)
+        # Solo ISP1 → ruta forzada por ISP1
         force_default "$FIRST_GATEWAY" "$FIRST_DEV"
         ;;
       DOWN-UP)
+        # Solo ISP2 → ruta forzada por ISP2
         force_default "$SECOND_GATEWAY" "$SECOND_DEV"
         ;;
       DOWN-DOWN)
+        # Ninguno disponible
         ip -4 route del default 2>/dev/null || true
         flush_cache
         clear_conntrack
