@@ -19,7 +19,7 @@ log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
 
 flush_cache() {
   ip route flush cache >/dev/null 2>&1 || true
-  ip neigh flush all  >/dev/null 2>&1 || true
+  ip neigh flush all >/dev/null 2>&1 || true
 }
 
 clear_conntrack() {
@@ -84,10 +84,16 @@ read_bandwidth_weights() {
       [[ "$ISP" == "ISP1" ]] && BW1=$TOTAL
       [[ "$ISP" == "ISP2" ]] && BW2=$TOTAL
     done < "$BW_FILE"
+
     local MIN_BW=$(( BW1 < BW2 ? BW1 : BW2 ))
     [[ $MIN_BW -lt 1 ]] && MIN_BW=1
+
     W1=$(( BW1 / MIN_BW ))
     W2=$(( BW2 / MIN_BW ))
+
+    log "📘 bandwidth.conf leído: ISP1=${BW1}kbps total, ISP2=${BW2}kbps total → pesos calculados: W1=$W1 W2=$W2"
+  else
+    log "⚠️ No se encontró $BW_FILE, usando pesos por defecto (1:1)"
   fi
 }
 
@@ -95,10 +101,19 @@ read_bandwidth_weights() {
 # ⚙️ APLICAR MULTIPATH SEGÚN PESOS
 # =========================================================
 apply_multipath() {
+  local OLD_W1="${W1:-1}" OLD_W2="${W2:-1}"
   read_bandwidth_weights
+
+  if [[ "$OLD_W1" != "$W1" || "$OLD_W2" != "$W2" ]]; then
+    log "🔁 Reaplicando multipath: ISP1 peso $OLD_W1 → $W1 | ISP2 peso $OLD_W2 → $W2"
+  else
+    log "ℹ️ Pesos sin cambios (ISP1=$W1, ISP2=$W2)"
+  fi
+
   ip -4 route replace default \
     nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
     nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2"
+
   nat_both
   flush_cache
   clear_conntrack
@@ -165,7 +180,8 @@ while true; do
   CURRENT_STATE="$ISP1_STATE-$ISP2_STATE"
 
   if [[ "$CURRENT_STATE" != "$PREV_STATE" ]]; then
-    log "📡 Cambio de estado: $PREV_STATE → $CURRENT_STATE"
+    log "📊 Cambio de estado: $PREV_STATE → $CURRENT_STATE"
+
     case "$CURRENT_STATE" in
       UP-UP)
         apply_multipath ;;
@@ -187,7 +203,7 @@ while true; do
   # =========================================================
   BW_HASH_NEW=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
   if [[ "$BW_HASH_NEW" != "$BW_HASH_LAST" && -n "$BW_HASH_NEW" ]]; then
-    log "🔁 Cambio detectado en bandwidth.conf — recalculando pesos..."
+    log "🧩 Cambio detectado en bandwidth.conf — recalculando pesos dinámicamente..."
     apply_multipath
     BW_HASH_LAST="$BW_HASH_NEW"
   fi
