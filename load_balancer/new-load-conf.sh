@@ -76,25 +76,9 @@ while IFS= read -r raw; do
   esac
 
   if [[ "$PROTO" == "all" ]]; then
-    if [[ -n "$PORTS" ]]; then
-      if [[ "$PORTS" == *,* ]]; then
-        iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p tcp -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
-        iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p udp -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
-      else
-        iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p tcp --dport "$PORTS" -j MARK --set-mark "$MARK"
-        iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p udp --dport "$PORTS" -j MARK --set-mark "$MARK"
-      fi
-    else
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK"
-    fi
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK"
   else
-    if [[ -z "$PORTS" ]]; then
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -j MARK --set-mark "$MARK"
-    elif [[ "$PORTS" == *,* ]]; then
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
-    else
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" --dport "$PORTS" -j MARK --set-mark "$MARK"
-    fi
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
   fi
 
   ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
@@ -103,55 +87,50 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# 🚦 FUNCIÓN DE ANCHO DE BANDA (versión final sin advertencias)
+# 🚦 FUNCIÓN DE ANCHO DE BANDA OPTIMIZADA (r2q + fq_codel)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
-
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] ❌ tc no encontrado"; return; }
 
   echo "[TC] Reaplicando límites de ancho de banda..."
 
-  # 🔧 Limpieza total: eliminar colas previas
+  # Limpieza completa
   for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
   done
 
-  # ⚙️ Crear colas base (r2q=10 elimina warnings “quantum is big”)
-  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10 r2q 10
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10 r2q 10
-  "$TC_BIN" qdisc add dev "$LAN_DEV"    root handle 1: htb default 10 r2q 10
-  sleep 1
+  # Qdisc base con r2q
+  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10 r2q 100
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10 r2q 100
+  "$TC_BIN" qdisc add dev "$LAN_DEV"    root handle 1: htb default 10 r2q 100
 
-  # 📊 Leer BW desde archivo
+  # Leer ancho de banda
   local UP1=0 DW1=0 UP2=0 DW2=0
-  if [[ -f "$BW_FILE" ]]; then
-    while IFS=',' read -r ISP UP DW; do
-      ISP="$(echo "$ISP" | tr -d '[:space:]')"
-      UP="$(echo "$UP" | tr -d '[:space:]')"
-      DW="$(echo "$DW" | tr -d '[:space:]')"
-      [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
-      case "$ISP" in
-        ISP1) UP1="$UP"; DW1="$DW" ;;
-        ISP2) UP2="$UP"; DW2="$DW" ;;
-      esac
-    done < "$BW_FILE"
-  fi
+  while IFS=',' read -r ISP UP DW; do
+    ISP="$(echo "$ISP" | tr -d '[:space:]')"
+    UP="$(echo "$UP" | tr -d '[:space:]')"
+    DW="$(echo "$DW" | tr -d '[:space:]')"
+    [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
+    case "$ISP" in
+      ISP1) UP1=$UP; DW1=$DW ;;
+      ISP2) UP2=$UP; DW2=$DW ;;
+    esac
+  done < "$BW_FILE"
 
   echo "[TC] ISP1($FIRST_DEV): UP=${UP1}Kbit DW=${DW1}Kbit | ISP2($SECOND_DEV): UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # ⬆️ Subida (por interfaz WAN)
-  "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
-  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:21 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
-  "$TC_BIN" filter add dev "$FIRST_DEV"  protocol ip parent 1: prio 1 u32 match ip src "$SUBRED_I" flowid 1:11
-  "$TC_BIN" filter add dev "$SECOND_DEV" protocol ip parent 1: prio 1 u32 match ip src "$SUBRED_I" flowid 1:21
+  # Subida (HTB + fq_codel)
+  "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "$((UP1 + UP1/20))Kbit"
+  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:21 htb rate "${UP2}Kbit" ceil "$((UP2 + UP2/20))Kbit"
+  "$TC_BIN" qdisc add dev "$FIRST_DEV"  parent 1:11 handle 111: fq_codel
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" parent 1:21 handle 121: fq_codel
 
-  # ⬇️ Descarga total combinada en LAN
-  local DW_TOTAL=$((DW1 + DW2))
-  [[ $DW_TOTAL -lt 1 ]] && DW_TOTAL=1
-  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:101 htb rate "${DW_TOTAL}Kbit" ceil "${DW_TOTAL}Kbit"
-  "$TC_BIN" filter add dev "$LAN_DEV" protocol ip parent 1: prio 1 u32 match ip dst "$SUBRED_I" flowid 1:101
+  # Descarga (HTB + fq_codel)
+  local DW_TOTAL=$(( DW1 + DW2 ))
+  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:101 htb rate "${DW_TOTAL}Kbit" ceil "$((DW_TOTAL + DW_TOTAL/20))Kbit"
+  "$TC_BIN" qdisc add dev "$LAN_DEV" parent 1:101 handle 1011: fq_codel
 
   echo "[TC] ✅ Límites aplicados sin advertencias: UP1=${UP1}Kbit, UP2=${UP2}Kbit, DW_total=${DW_TOTAL}Kbit"
 }
