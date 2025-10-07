@@ -44,7 +44,6 @@ echo "Cargar IPs permitidas (excepto hacia Zabbix)"
 counter=1
 while IFS= read -r ip; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
-	# Permitir IPs pero NO hacia Zabbix (vlan30)
 	nft add rule inet filter forward ip saddr $ip oifname != "vlan30" accept comment \"Allow ip $counter\"
 	echo "  + IP: $ip"
 	counter=$((counter + 1))
@@ -54,7 +53,6 @@ echo "Cargando MACs permitidas (excepto hacia Zabbix)"
 counter=1
 while IFS= read -r mac; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
-	# Permitir MACs pero NO hacia Zabbix (vlan30)
 	nft add rule inet filter forward ether saddr $mac oifname != "vlan30" accept comment \"Allow mac $counter\"
 	echo "  + MAC: $mac"
 	counter=$((counter + 1))
@@ -73,6 +71,10 @@ echo "Bloqueando NAT de clientes a Zabbix"
 # Bloquear cualquier intento de NAT desde vlan20 hacia Zabbix
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 192.168.30.2 drop comment \"Block NAT clients to Zabbix\"
 nft add rule ip nat postrouting oifname "vlan30" ip saddr 192.168.20.0/24 drop comment \"Block SNAT clients to Zabbix\"
+
+#Bloquear Clientes hacia proxy
+nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.1.2 drop comment \"Block NAT clients to Proxy\"
+nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.1.2 drop comment \"Block SNAT clients to Proxy\"
 
 # Masquerade para tráfico saliente a Internet
 nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
