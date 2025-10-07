@@ -1,25 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 
-echo "[FIREWALL] 🔓 Habilitando puertos 22 (SSH) y 10050 (Zabbix)..."
+echo "[FIREWALL] 🔓 Habilitando puertos 22 (SSH) y 10050 (Zabbix Agent) para cualquier origen..."
 
-# Permitir tráfico ya establecido
+# Aceptar tráfico ya establecido (respuestas)
 iptables -C INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
 iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 
-# Asegurar que el tráfico LAN entrante sea permitido
-iptables -C INPUT -s 10.1.0.0/16 -i enx00e04c680175 -j ACCEPT 2>/dev/null || \
-iptables -A INPUT -s 10.1.0.0/16 -i enx00e04c680175 -j ACCEPT
+# Aceptar todo el tráfico entrante a SSH (22)
+iptables -C INPUT -p tcp --dport 22 -j ACCEPT 2>/dev/null || \
+iptables -A INPUT -p tcp --dport 22 -j ACCEPT
 
-# SSH (22)
-iptables -C INPUT -p tcp -s 10.1.0.0/16 --dport 22 -j ACCEPT 2>/dev/null || \
-iptables -A INPUT -p tcp -s 10.1.0.0/16 --dport 22 -j ACCEPT
+# Aceptar todo el tráfico entrante a Zabbix Agent (10050)
+iptables -C INPUT -p tcp --dport 10050 -j ACCEPT 2>/dev/null || \
+iptables -A INPUT -p tcp --dport 10050 -j ACCEPT
 
-# Zabbix Agent (10050)
-iptables -C INPUT -p tcp -s 10.1.0.0/16 --dport 10050 -j ACCEPT 2>/dev/null || \
-iptables -A INPUT -p tcp -s 10.1.0.0/16 --dport 10050 -j ACCEPT
+# Aceptar todo el tráfico de salida
+iptables -C OUTPUT -j ACCEPT 2>/dev/null || \
+iptables -A OUTPUT -j ACCEPT
 
-# Permitir salida (OUTPUT)
-iptables -C OUTPUT -j ACCEPT 2>/dev/null || iptables -A OUTPUT -j ACCEPT
-
-echo "[FIREWALL] ✅ Puertos abiertos correctamente y LAN autorizada."
+echo "[FIREWALL] ✅ Puertos 22 y 10050 abiertos sin restricción."
