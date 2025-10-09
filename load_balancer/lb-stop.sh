@@ -26,4 +26,4 @@ echo "[LB] Estado:"
 ip rule show | head -n 15
 ip route show
 sudo iptables -t mangle -nvL PREROUTING
-echo "[LB] ✅ Detenido."
+echo "[LB] Detenido con exito."

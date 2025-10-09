@@ -9,19 +9,19 @@ echo "[LB] Base: $BASE"
 echo "[LB] Log:  $LOG"
 
 # ==========================
-# 🧹 LIMPIAR LOG ANTERIOR
+# LIMPIAR LOG ANTERIOR
 # ==========================
 : > "$LOG"
 
 # ==========================
-# 🧱 APLICAR CONFIGURACIÓN BASE
+# APLICAR CONFIGURACIÓN BASE
 # ==========================
 echo "[LB] Aplicando configuración base..."
 # Ejecutar configuración inicial y monitor de ancho de banda en segundo plano
 nohup bash "$BASE/new-load-conf.sh" >>"$LOG" 2>&1 &
 
 # ==========================
-# 🔓 ABRIR PUERTOS FIREWALL
+# ABRIR PUERTOS FIREWALL
 # ==========================
 if [[ -f "$BASE/open-ports.sh" ]]; then
   echo "[LB] Habilitando puertos 22 (SSH) y 10050 (Zabbix)..."
@@ -31,7 +31,7 @@ else
 fi
 
 # ==========================
-# 🧹 DETENER INSTANCIAS PREVIAS
+# DETENER INSTANCIAS PREVIAS
 # ==========================
 if pgrep -f "load-balancer.sh" >/dev/null 2>&1; then
   echo "[LB] Deteniendo instancia anterior..."
@@ -40,7 +40,7 @@ if pgrep -f "load-balancer.sh" >/dev/null 2>&1; then
 fi
 
 # ==========================
-# 🚀 INICIAR DEMONIO DE BALANCEADOR
+# INICIAR DEMONIO DE BALANCEADOR
 # ==========================
 echo "[LB] Iniciando demonio..."
 nohup bash "$BASE/load-balancer.sh" >>"$LOG" 2>&1 &
@@ -48,23 +48,23 @@ nohup bash "$BASE/load-balancer.sh" >>"$LOG" 2>&1 &
 sleep 2
 
 # ==========================
-# 🔎 COMPROBAR SI ARRANCÓ CORRECTAMENTE
+# COMPROBAR SI ARRANCÓ CORRECTAMENTE
 # ==========================
 if pgrep -f "load-balancer.sh" >/dev/null; then
-  echo "[LB] ✅ Balanceador iniciado correctamente."
+  echo "[LB] Balanceador iniciado correctamente."
   echo "[LB] Ver logs con: tail -f $LOG"
 else
-  echo "[LB] ❌ Error: el balanceador no se inició."
+  echo "[LB] Error: el balanceador no se inició."
   echo "[LB] Revisa el log con: cat $LOG"
 fi
 
 # ==========================
-# 🧩 VERIFICAR PROCESOS ACTIVOS
+# VERIFICAR PROCESOS ACTIVOS
 # ==========================
 echo
 echo "[LB] Procesos activos:"
 ps -eo pid,cmd | grep -E "new-load-conf|load-balancer.sh|open-ports.sh" | grep -v grep || echo "Ninguno"
 
 echo
-echo "[LB] ✅ Sistema de balanceo, failover y firewall ejecutándose en segundo plano."
+echo "[LB] Sistema de balanceo, failover y firewall ejecutándose en segundo plano."
 echo "[LB] Puedes seguir usando la terminal con normalidad."

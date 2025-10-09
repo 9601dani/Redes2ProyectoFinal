@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-echo "[FIREWALL] 🔓 Habilitando puertos 22 (SSH), 10050, 10051 (Zabbix Agent/Server) y 161 (SNMP) para cualquier origen..."
+echo "Puertos ejecutandose"
 
 # Establecer políticas predeterminadas en ACCEPT
 iptables -P INPUT ACCEPT
@@ -30,4 +30,4 @@ iptables -I INPUT -p tcp --dport 10051 -j ACCEPT
 # Aceptar todo el tráfico entrante a SNMP (161, protocolo UDP)
 iptables -I INPUT -p udp --dport 161 -j ACCEPT
 
-echo "[FIREWALL] ✅ Puertos 22, 10050, 10051 y 161 abiertos sin restricción ni filtrado."
+echo "[PUERTOS] abiertos sin restricción ni filtrado."

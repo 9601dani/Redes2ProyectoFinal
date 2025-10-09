@@ -25,7 +25,7 @@ flush_cache() {
 clear_conntrack() {
   if command -v conntrack >/dev/null 2>&1; then
     conntrack -F >/dev/null 2>&1
-    log "🧹 Tabla conntrack limpiada"
+    log "Tabla conntrack limpiada"
   fi
 }
 
@@ -71,7 +71,7 @@ ping_test() {
 }
 
 # ============================
-# ⚖️ Cálculo de pesos dinámicos extendido
+# Cálculo de pesos dinámicos extendido
 # ============================
 get_dynamic_weights() {
   local bw_file="$CFG_DIR/bandwidth.conf"
@@ -99,9 +99,9 @@ get_dynamic_weights() {
 
   # Log (solo a stderr, no a stdout)
   {
-    echo "$(date '+%F %T') 📏 Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
-    local bars1=$(printf "%${w1}s" | tr ' ' '█')
-    local bars2=$(printf "%${w2}s" | tr ' ' '█')
+    echo "$(date '+%F %T') Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
+    local bars1=$(printf "%${w1}s" | tr ' ' ' ')
+    local bars2=$(printf "%${w2}s" | tr ' ' ' ')
     echo "$(date '+%F %T') ⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
   } >&2
 
@@ -110,14 +110,14 @@ get_dynamic_weights() {
 }
 
 # ============================
-# 🚦 Aplicar multipath con validación y log extendido
+# Aplicar multipath con validación y log extendido
 # ============================
 apply_multipath() {
   read W1 W2 <<<"$(get_dynamic_weights)"
 
   # Evitar pesos nulos o inválidos
   [[ -z "$W1" || -z "$W2" || "$W1" -le 0 || "$W2" -le 0 ]] && {
-    log "⚠️ Pesos inválidos detectados (W1=$W1, W2=$W2). Se omite actualización de rutas."
+    log "Pesos inválidos detectados (W1=$W1, W2=$W2). Se omite actualización de rutas."
     return
   }
 
@@ -142,23 +142,23 @@ apply_multipath() {
       done < "$bw_file"
     fi
 
-    log "✅ Multipath aplicado correctamente entre $FIRST_DEV y $SECOND_DEV"
-    log "📊 Pesos actuales → W1=$W1 W2=$W2"
-    log "📈 Ancho de banda leído: ISP1=${up1}kbps↑/${dw1}kbps↓ ISP2=${up2}kbps↑/${dw2}kbps↓"
+    log "Multipath aplicado correctamente entre $FIRST_DEV y $SECOND_DEV"
+    log "Pesos actuales → W1=$W1 W2=$W2"
+    log "Ancho de banda leído: ISP1=${up1}kbps↑/${dw1}kbps↓ ISP2=${up2}kbps↑/${dw2}kbps↓"
 
     # 🖥️ Monitor visual directo en consola
     echo -e "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo -e "🛰️  ESTADO DE RUTEO Y PESOS DINÁMICOS"
+    echo -e "ESTADO DE RUTEO Y PESOS DINÁMICOS"
     echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    printf "🟦 ISP1 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$FIRST_DEV" "$up1" "$dw1" "$W1"
-    printf "🟩 ISP2 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$SECOND_DEV" "$up2" "$dw2" "$W2"
+    printf "ISP1 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$FIRST_DEV" "$up1" "$dw1" "$W1"
+    printf "ISP2 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$SECOND_DEV" "$up2" "$dw2" "$W2"
     echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
 
   else
     local err
     err=$(cat /tmp/ip_error.log)
-    log "⚠️ Error al aplicar multipath → $err"
-    log "🛑 No se pudo actualizar la ruta con los pesos (W1=$W1, W2=$W2)"
+    log "Error al aplicar multipath → $err"
+    log "No se pudo actualizar la ruta con los pesos (W1=$W1, W2=$W2)"
   fi
 }
 
@@ -168,11 +168,11 @@ force_default() {
   nat_only "$dev"
   flush_cache
   clear_conntrack
-  log "⚙️ Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
+  log "Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
 }
 
 # ============================
-# 🏁 Estados iniciales
+#Estados iniciales
 # ============================
 ISP1_STATE=INIT
 ISP2_STATE=INIT
@@ -181,19 +181,19 @@ ISP1_FAILS=0; ISP2_FAILS=0
 ISP1_OKS=0; ISP2_OKS=0
 LAST_BW_HASH=""
 
-log "🚀 Balanceador iniciado"
-log "   🟦 ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
-log "   🟩 ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
+log "Balanceador iniciado"
+log "   ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
+log "   ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
 
 # ============================
-# 🔁 Bucle principal
+# Bucle principal
 # ============================
 while true; do
   # Monitorear cambios en bandwidth.conf
   if [[ -f "$CFG_DIR/bandwidth.conf" ]]; then
     CURRENT_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" | awk '{print $1}')
     if [[ "$CURRENT_BW_HASH" != "$LAST_BW_HASH" && -n "$CURRENT_BW_HASH" ]]; then
-      log "[WATCH] 🔁 Cambio detectado en bandwidth.conf, recalculando pesos..."
+      log "[WATCH] Cambio detectado en bandwidth.conf, recalculando pesos..."
       apply_multipath
       LAST_BW_HASH="$CURRENT_BW_HASH"
     fi
@@ -204,13 +204,13 @@ while true; do
     ((ISP1_OKS++)); ISP1_FAILS=0
     if [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]]; then
       ISP1_STATE=UP
-      log "🔁 ISP1 RECUPERADO ($ISP1_OKS verificaciones OK)"
+      log "ISP1 RECUPERADO ($ISP1_OKS verificaciones OK)"
     fi
   else
     ((ISP1_FAILS++)); ISP1_OKS=0
     if [[ "$ISP1_STATE" != "DOWN" && $ISP1_FAILS -ge $FAIL_THRESH ]]; then
       ISP1_STATE=DOWN
-      log "❌ ISP1 CAÍDO ($ISP1_FAILS fallos consecutivos)"
+      log "ISP1 CAÍDO ($ISP1_FAILS fallos consecutivos)"
     fi
   fi
 
@@ -219,20 +219,20 @@ while true; do
     ((ISP2_OKS++)); ISP2_FAILS=0
     if [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]]; then
       ISP2_STATE=UP
-      log "🔁 ISP2 RECUPERADO ($ISP2_OKS verificaciones OK)"
+      log "ISP2 RECUPERADO ($ISP2_OKS verificaciones OK)"
     fi
   else
     ((ISP2_FAILS++)); ISP2_OKS=0
     if [[ "$ISP2_STATE" != "DOWN" && $ISP2_FAILS -ge $FAIL_THRESH ]]; then
       ISP2_STATE=DOWN
-      log "❌ ISP2 CAÍDO ($ISP2_FAILS fallos consecutivos)"
+      log "ISP2 CAÍDO ($ISP2_FAILS fallos consecutivos)"
     fi
   fi
 
   CURRENT_STATE="$ISP1_STATE-$ISP2_STATE"
 
   if [[ "$CURRENT_STATE" != "$PREV_STATE" ]]; then
-    log "📊 Cambio de estado: $PREV_STATE → $CURRENT_STATE"
+    log "Cambio de estado: $PREV_STATE → $CURRENT_STATE"
 
     case "$CURRENT_STATE" in
       UP-UP)
@@ -248,7 +248,7 @@ while true; do
         ip -4 route del default 2>/dev/null || true
         flush_cache
         clear_conntrack
-        log "⚠️ Sin rutas disponibles - Ambos ISPs caídos"
+        log "Sin rutas disponibles - Ambos ISPs caídos"
         ;;
     esac
 

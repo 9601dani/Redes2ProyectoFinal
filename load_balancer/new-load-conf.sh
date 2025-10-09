@@ -5,7 +5,7 @@ SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 CFG_DIR="$SCRIPTDIR/config"
 source "$CFG_DIR/vars.conf"
 
-[[ $EUID -ne 0 ]] && { echo "❌ Ejecuta como root"; exit 1; }
+[[ $EUID -ne 0 ]] && { echo "No se ha ejecutado como root"; exit 1; }
 
 RUN_DIR="/run/lb"
 mkdir -p "$RUN_DIR"
@@ -14,7 +14,7 @@ mkdir -p "$RUN_DIR"
 : > "$SCRIPTDIR/load-balancer.log"
 
 # =============================
-# 🧱 CONFIGURACIÓN DE INTERFACES
+# CONFIGURACIÓN DE INTERFACES
 # =============================
 ip addr show dev "$FIRST_DEV"  | grep -q "${FIRST_IP}"  || ip addr add "${FIRST_IP}"  dev "$FIRST_DEV"
 ip addr show dev "$SECOND_DEV" | grep -q "${SECOND_IP}" || ip addr add "${SECOND_IP}" dev "$SECOND_DEV"
@@ -27,7 +27,7 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null
 for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > "$f"; done
 
 # =============================
-# 📦 TABLAS DE RUTEO
+# TABLAS DE RUTEO
 # =============================
 FIRST_TABLE=1; SECOND_TABLE=2
 grep -q -E "^[[:space:]]*$FIRST_TABLE[[:space:]]+ISP1"  /etc/iproute2/rt_tables || echo "$FIRST_TABLE ISP1"  >> /etc/iproute2/rt_tables
@@ -39,14 +39,14 @@ ip route replace default via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  table $FIRST_TA
 ip route replace default via "$SECOND_GATEWAY" dev "$SECOND_DEV" table $SECOND_TABLE
 
 # =============================
-# 🌐 DEFAULT MULTIPATH INICIAL
+# DEFAULT MULTIPATH INICIAL
 # =============================
 ip route replace default scope global \
   nexthop via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  weight 5 \
   nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
 
 # =============================
-# 🔥 NAT Y MARCAS
+# NAT Y MARCAS
 # =============================
 iptables -t nat -C POSTROUTING -o "$FIRST_DEV"  -s "$SUBRED_I" -j MASQUERADE 2>/dev/null || \
 iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s "$SUBRED_I" -j MASQUERADE
@@ -57,7 +57,7 @@ iptables -t mangle -F PREROUTING || true
 for p in {50..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
 # =============================
-# ⚙️ PARSER DE LB_rules.conf
+# PARSER DE LB_rules.conf
 # =============================
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 MARK=60
@@ -87,14 +87,14 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# 🚦 FUNCIÓN DE ANCHO DE BANDA CORREGIDA
+# FUNCIÓN DE ANCHO DE BANDA
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
-  [[ ! -x "$TC_BIN" ]] && { echo "[TC] ❌ tc no encontrado"; return; }
+  [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] 🔁 Reaplicando límites de ancho de banda..."
+  echo "[TC] Reaplicando límites de ancho de banda..."
 
   for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
@@ -131,13 +131,13 @@ apply_bandwidth_limits() {
   "$TC_BIN" filter add dev "$FIRST_DEV"  parent 1: protocol ip prio 1 u32 match ip src 0.0.0.0/0 flowid 1:11
   "$TC_BIN" filter add dev "$SECOND_DEV" parent 1: protocol ip prio 1 u32 match ip src 0.0.0.0/0 flowid 1:21
 
-  echo "[TC] ✅ Límites aplicados y filtros activos (trafico forzado a HTB)"
+  echo "[TC] Límites aplicados y filtros activos (trafico forzado a HTB)"
 }
 
 apply_bandwidth_limits
 
 # =============================
-# ⏱️ MONITOREO
+# MONITOREO
 # =============================
 echo "[WATCH] Monitoreando cambios en bandwidth.conf..."
 LAST_HASH=""
@@ -145,7 +145,7 @@ LAST_HASH=""
 while true; do
   CURRENT_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
   if [[ "$CURRENT_HASH" != "$LAST_HASH" && -n "$CURRENT_HASH" ]]; then
-    echo "[WATCH] 🔁 Cambio detectado en bandwidth.conf, aplicando nuevos límites..."
+    echo "[WATCH] Cambio detectado en bandwidth.conf, aplicando nuevos límites..."
     apply_bandwidth_limits
     LAST_HASH="$CURRENT_HASH"
   fi
