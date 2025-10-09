@@ -20,9 +20,9 @@ table ip filter {
         	ct state established,related accept
         	iif "lo" accept
 
-	        iif "enp55s0" tcp dport {22,3128} accept
-		iif "enp55s0" icmp type echo-request accept
-		iif "enx00e04c360054" icmp type echo-request accept
+	        iif "enp55s0" tcp dport { 22, 5000, 3128} accept
+			iif "enp55s0" icmp type echo-request accept
+			iif "enx00e04c360054" icmp type echo-request accept
     	}
 
 	chain forward {
@@ -31,7 +31,7 @@ table ip filter {
 		ct state established,related accept
 
 	        iif "enp55s0" oifname "enx00e04c360054" accept
-		iif "enp55s0" tcp dport {80,443,22,10050,10051} accept
-		iif "enp55s0" oifname "enx00e04c360054" ip protocol icmp accept
+			iif "enp55s0" tcp dport { 80, 443, 5000, 22, 10050, 10051 } accept
+			iif "enp55s0" oifname "enx00e04c360054" ip protocol icmp accept
     	}
 }
