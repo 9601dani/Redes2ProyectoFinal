@@ -1,35 +1,91 @@
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- VERIFICADOR DE ESTADO DEL BALANCEADOR
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- Archivo LB_rules.conf fue leído y aplicado:
-LB rule: 10.1.1.10 ports[443,80] proto[tcp] -> ISP1 (mark=60)
-LB rule: 10.1.1.20 ports[22] proto[tcp] -> ISP2 (mark=61)
+#!/bin/bash
+set -euo pipefail
 
-- Reglas de marcado (fwmark) activas:
-1  100  MARK  tcp  --  enx00e04c680175  *  10.1.1.10  0.0.0.0/0  multiport dports 443,80 MARK set 0x3c
-2   50  MARK  tcp  --  enx00e04c680175  *  10.1.1.20  0.0.0.0/0  multiport dports 22 MARK set 0x3d
+SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
+LOG_FILE="$SCRIPTDIR/load-balancer.log"
+CFG_DIR="$SCRIPTDIR/config"
+RULES_FILE="$CFG_DIR/LB_rules.conf"
 
-- Reglas de enrutamiento (ip rule):
-60: from all fwmark 0x3c lookup ISP1
-61: from all fwmark 0x3d lookup ISP2
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "🔍 VERIFICADOR DE ESTADO DEL BALANCEADOR"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-- Rutas en tabla ISP1:
-default via 10.1.4.2 dev enx00e04c360c65
+# ==============================
+# 1️⃣ Verificar lectura de LB_rules.conf
+# ==============================
+if grep -q "LB rule" "$LOG_FILE" 2>/dev/null; then
+  echo "✅ Archivo LB_rules.conf fue leído y aplicado:"
+  grep "LB rule" "$LOG_FILE" | tail -n 5
+else
+  echo "⚠️ No se encontraron reglas cargadas en el log."
+  echo "   → Revisa si new-load-conf.sh está en ejecución."
+fi
+echo
 
-- Rutas en tabla ISP2:
-default via 10.1.3.2 dev eno2
+# ==============================
+# 2️⃣ Revisar marcas activas en iptables
+# ==============================
+echo "📦 Reglas de marcado (fwmark) activas:"
+iptables -t mangle -nvL PREROUTING --line-numbers 2>/dev/null | grep MARK || echo "⚠️ No hay marcas activas en mangle/PREROUTING"
+echo
 
-- NAT activo (POSTROUTING):
-1  MASQUERADE  all  --  10.1.0.0/16  0.0.0.0/0
+# ==============================
+# 3️⃣ Revisar ip rule asignadas a tablas ISP1/ISP2
+# ==============================
+echo "📜 Reglas de enrutamiento (ip rule):"
+ip rule show | grep -E "ISP1|ISP2|fwmark" || echo "⚠️ No se encontraron reglas de ruteo por marca"
+echo
 
-- Estado de interfaces:
-   - enx00e04c360c65 → up
-   - eno2 → up
+# ==============================
+# 4️⃣ Mostrar rutas por tabla
+# ==============================
+echo "🌐 Rutas en tabla ISP1:"
+ip route show table ISP1 || echo "⚠️ No existe tabla ISP1"
+echo
 
-- RESUMEN FINAL
-LB_rules.conf aplicado: OK
-Reglas ISP1 activas:   OK
-Reglas ISP2 activas:   OK
-NAT operativo:         OK
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- Verificación completada CON EXXITO.
+echo "🌐 Rutas en tabla ISP2:"
+ip route show table ISP2 || echo "⚠️ No existe tabla ISP2"
+echo
+
+# ==============================
+# 5️⃣ Mostrar NAT y estado general
+# ==============================
+echo "🔥 NAT activo (POSTROUTING):"
+iptables -t nat -nvL POSTROUTING --line-numbers | grep MASQUERADE || echo "⚠️ No hay reglas MASQUERADE activas"
+echo
+
+# ==============================
+# 6️⃣ Mostrar estado general de enlaces
+# ==============================
+FIRST_DEV="$(grep FIRST_DEV "$CFG_DIR/vars.conf" | cut -d= -f2 | tr -d '"')"
+SECOND_DEV="$(grep SECOND_DEV "$CFG_DIR/vars.conf" | cut -d= -f2 | tr -d '"')"
+
+echo "📡 Estado de interfaces:"
+for dev in "$FIRST_DEV" "$SECOND_DEV"; do
+  state=$(cat /sys/class/net/$dev/operstate 2>/dev/null || echo "desconocido")
+  echo "   - $dev → $state"
+done
+echo
+
+# ==============================
+# 7️⃣ Resumen final
+# ==============================
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "📊 RESUMEN FINAL"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+grep -q "LB rule" "$LOG_FILE" && rules_ok="✅" || rules_ok="❌"
+ip rule show | grep -q "ISP1" && isp1_ok="✅" || isp1_ok="❌"
+ip rule show | grep -q "ISP2" && isp2_ok="✅" || isp2_ok="❌"
+iptables -t nat -nvL POSTROUTING | grep -q MASQUERADE && nat_ok="✅" || nat_ok="❌"
+
+printf "LB_rules.conf aplicado: %s\n" "$rules_ok"
+printf "Reglas ISP1 activas:   %s\n" "$isp1_ok"
+printf "Reglas ISP2 activas:   %s\n" "$isp2_ok"
+printf "NAT operativo:          %s\n" "$nat_ok"
+
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "✅ Verificación completada."
+echo "Si alguno de los indicadores está en ❌, revisa el log o ejecuta:"
+echo "   tail -f $LOG_FILE"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
