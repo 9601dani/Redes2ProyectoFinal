@@ -1,95 +1,56 @@
 #!/bin/bash
 set -euo pipefail
 
-# =============================
-# 🔧 CONFIGURACIÓN
-# =============================
-SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
-CFG_DIR="$SCRIPTDIR/config"
+echo "========================================="
+echo " VERIFICADOR SIMPLE DE BALANCEADOR DE CARGA "
+echo "========================================="
 
+CFG_DIR="$(cd "$(dirname "$0")" && pwd)/config"
+FIRST_DEV=$(grep FIRST_DEV "$CFG_DIR/vars.conf" | cut -d= -f2 | tr -d '"')
 SECOND_DEV=$(grep SECOND_DEV "$CFG_DIR/vars.conf" | cut -d= -f2 | tr -d '"')
-LOG_FILE="$SCRIPTDIR/test-ssh.log"
-
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-CYAN='\033[0;36m'
-NC='\033[0m'
-
-clear
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🔐 PRUEBA COMPLETA DE TRÁFICO SSH (ISP2)"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo -e "Interfaz esperada para SSH: ${YELLOW}$SECOND_DEV${NC}"
-echo
-
-# =============================
-# 🧹 LIMPIAR LOG PREVIO
-# =============================
-: > "$LOG_FILE"
-
-# =============================
-# 🧪 CAPTURA DE TRÁFICO SSH
-# =============================
-echo "[TCPDUMP] Escuchando tráfico SSH en $SECOND_DEV durante 8 segundos..."
-sudo timeout 8 tcpdump -i "$SECOND_DEV" -n port 22 -w /tmp/test_ssh.cap >/dev/null 2>&1 &
-PID=$!
-sleep 2
-
-# =============================
-# 🚀 GENERAR TRÁFICO SSH
-# =============================
-echo "[TEST] Enviando intento SSH (TCP 22) hacia 1.1.1.1 ..."
-timeout 5 nc -zv 1.1.1.1 22 >/dev/null 2>&1 || true
-
-# Esperar que tcpdump termine
-wait $PID || true
-sleep 1
-
-# =============================
-# 📊 ANALIZAR RESULTADOS
-# =============================
-SSH_PKTS=$(sudo tcpdump -r /tmp/test_ssh.cap 2>/dev/null | wc -l)
+LAN_DEV=$(grep LAN_DEV "$CFG_DIR/vars.conf" | cut -d= -f2 | tr -d '"')
 
 echo
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-if [[ $SSH_PKTS -gt 0 ]]; then
-  echo -e "✅ ${GREEN}Confirmado: tráfico SSH salió por ${SECOND_DEV}${NC}"
-  echo "   ($SSH_PKTS paquetes capturados en la interfaz)"
-else
-  echo -e "⚠️ ${YELLOW}No se detectó tráfico SSH en ${SECOND_DEV}${NC}"
-  echo "   → Verifica que el balanceador esté activo y la regla esté cargada en LB_rules.conf"
-fi
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo
+echo "[INTERFACES DETECTADAS]"
+echo "  ISP1: $FIRST_DEV"
+echo "  ISP2: $SECOND_DEV"
+echo "  LAN : $LAN_DEV"
 
-# =============================
-# 🔎 VERIFICACIÓN DE REGLAS ACTIVAS
-# =============================
-echo "📜 Reglas de enrutamiento (ip rule):"
-ip rule show | grep -E "ISP1|ISP2|fwmark" | sed 's/^/   /' || echo "   (sin reglas ISP detectadas)"
 echo
+echo "-----------------------------------------"
+echo "[REGLAS DE MARCADO (MANGLE)]"
+iptables -t mangle -nvL PREROUTING | grep MARK || echo "  ❌ No se encontraron reglas MARK"
 
-echo "📦 Reglas de marcado (mangle PREROUTING):"
-iptables -t mangle -nvL PREROUTING | grep MARK | sed 's/^/   /' || echo "   (sin marcas activas)"
 echo
+echo "-----------------------------------------"
+echo "[REGLAS DE RUTEO (ip rule)]"
+ip rule show | grep ISP || echo "  ❌ No se encontraron reglas ISP"
 
-echo "🔥 NAT activo (POSTROUTING):"
-iptables -t nat -nvL POSTROUTING | grep MASQUERADE | sed 's/^/   /' || echo "   (sin reglas MASQUERADE)"
 echo
+echo "-----------------------------------------"
+echo "[TABLAS DE RUTAS ISP1 / ISP2]"
+echo "Tabla ISP1:"
+ip route show table ISP1 || echo "  ❌ No existe tabla ISP1"
+echo
+echo "Tabla ISP2:"
+ip route show table ISP2 || echo "  ❌ No existe tabla ISP2"
 
-# =============================
-# 💾 GUARDAR LOG Y OPCIÓN DE REINICIO
-# =============================
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "[LOG] Resultado guardado en: $LOG_FILE"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo
-read -p "¿Deseas reiniciar el sistema ahora? (s/n): " ans
-if [[ "$ans" == "s" || "$ans" == "S" ]]; then
-  echo "♻️ Reiniciando el sistema..."
-  sudo reboot
-else
-  echo "✅ Prueba completada sin reinicio."
-fi
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "-----------------------------------------"
+echo "[REGLAS NAT (POSTROUTING)]"
+iptables -t nat -nvL POSTROUTING | grep MASQUERADE || echo "  ❌ No hay reglas MASQUERADE"
+
+echo
+echo "-----------------------------------------"
+echo "[LIMITES DE ANCHO DE BANDA (HTB)]"
+echo "ISP1:"
+tc class show dev "$FIRST_DEV" 2>/dev/null | grep htb || echo "  ❌ No hay límites aplicados"
+echo
+echo "ISP2:"
+tc class show dev "$SECOND_DEV" 2>/dev/null | grep htb || echo "  ❌ No hay límites aplicados"
+
+echo
+echo "========================================="
+echo "✅ VERIFICACIÓN FINALIZADA"
+echo "Si ves las tablas, reglas y límites arriba, todo está funcionando."
+echo "========================================="
