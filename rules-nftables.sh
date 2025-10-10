@@ -52,7 +52,7 @@ echo "Cargar IPs permitidas (excepto hacia Zabbix)"
 counter=1
 while IFS= read -r ip; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
-	nft add rule inet filter forward ip saddr $ip oifname != "vlan30" accept comment \"Allow ip $counter\"
+	nft add rule inet filter forward ip saddr $ip accept comment \"Allow ip $counter\"
 	echo "  + IP: $ip"
 	counter=$((counter + 1))
 done < $ACCESS_IP
@@ -61,7 +61,7 @@ echo "Cargando MACs permitidas (excepto hacia Zabbix)"
 counter=1
 while IFS= read -r mac; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
-	nft add rule inet filter forward ether saddr $mac oifname != "vlan30" accept comment \"Allow mac $counter\"
+	nft add rule inet filter forward ether saddr $mac accept comment \"Allow mac $counter\"
 	echo "  + MAC: $mac"
 	counter=$((counter + 1))
 done < $ACCESS_MAC
