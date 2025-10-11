@@ -21,6 +21,12 @@ nft add rule inet filter input ip saddr 192.168.10.2 tcp dport 22 accept
 # IMPORTANTE: established,related DEBE estar PRIMERO
 nft add rule inet filter forward ct state established,related accept
 
+# CRÍTICO: Permitir explícitamente tráfico de retorno a Admin
+nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan10" ip daddr 192.168.10.2 accept comment \"Allow return traffic to Admin\"
+
+# Igual para clientes
+nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan20" ip daddr 192.168.20.0/24 accept comment \"Allow return traffic to Clients\"
+
 echo "Aplicando reglas de bloqueo prioritarias"
 # BLOQUEAR clientes a Zabbix
 nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Block all clients to zabbix\"
@@ -83,7 +89,7 @@ nft add table ip nat
 nft add chain ip nat prerouting { type nat hook prerouting priority -100 \;} 
 nft add chain ip nat postrouting { type nat hook postrouting priority 100\; policy accept\; }
 
-# NAT para DNS - PRIMERO antes de los bloqueos
+# NAT para DNS - PRIMERO
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8 comment \"Admin DNS UDP\"
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8 comment \"Admin DNS TCP\"
 nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.0/24 udp dport 53 dnat to 8.8.8.8 comment \"Clients DNS UDP\"
@@ -115,7 +121,7 @@ nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.4.2 drop comment \"Block NAT Zabbix to FW2\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.4.2 drop comment \"Block SNAT Zabbix to FW2\"
 
-# Masquerade para tráfico saliente a Internet - AL FINAL
+# Masquerade para tráfico saliente a Internet
 nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
 
 echo "Configuración completada"
