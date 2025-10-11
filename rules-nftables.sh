@@ -30,6 +30,8 @@ nft add rule inet filter forward iifname "vlan10" oifname "vlan30" ip saddr 192.
 nft add rule inet filter forward iifname "vlan10" oifname "vlan40" ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
 nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 accept comment \"Admin full Internet access\"
+nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } udp dport 53 accept comment \"Admin DNS to multiple servers\"
+nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } tcp dport 53 accept comment \"Admin DNS TCP to multiple servers\"
 
 # Reglas de Clientes a WordPress
 nft add rule inet filter forward iifname "vlan20" oifname "vlan40" ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 80 accept comment \"Clients to wordpress http\"
