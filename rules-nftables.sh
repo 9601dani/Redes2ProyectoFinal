@@ -29,9 +29,7 @@ echo "Aplicando reglas de acceso específicas"
 nft add rule inet filter forward iifname "vlan10" oifname "vlan30" ip saddr 192.168.10.2 ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" oifname "vlan40" ip saddr 192.168.10.2 ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
-nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport { 80, 443 } accept comment \"Admin HTTP/HTTPS Internet\"
-nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 udp dport 53 accept comment \"Admin DNS\"
-nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 tcp dport 53 accept comment \"Admin DNS TCP\"
+nft add rule inet filter forward iifname "vlan10" oifname "enx00e04c36037b" ip saddr 192.168.10.2 accept comment \"Admin full Internet access\"
 
 # Reglas de Clientes a WordPress
 nft add rule inet filter forward iifname "vlan20" oifname "vlan40" ip saddr 192.168.20.0/24 ip daddr 192.168.40.2 tcp dport 80 accept comment \"Clients to wordpress http\"
@@ -68,8 +66,6 @@ done < $ACCESS_MAC
 
 nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
-
-
 echo "Configurando tabla NAT"
 nft add table ip nat
 nft add chain ip nat prerouting { type nat hook prerouting priority -100 \;} 
@@ -104,11 +100,5 @@ nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 
 
 # Masquerade para tráfico saliente a Internet
 nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
-
-# NAT para DNS desde Admin
-nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8
-nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8
-nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.4.4
-nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.4.4
 
 echo "Configuración completada"
