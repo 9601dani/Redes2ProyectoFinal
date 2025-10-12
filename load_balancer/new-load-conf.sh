@@ -87,20 +87,28 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# CONTROL DE ANCHO DE BANDA (HTB + IFB)
+# CONTROL DE ANCHO DE BANDA (HTB + IFB por ISP)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] Aplicando límites reales de descarga en la LAN (post-NAT)..."
+  # Crear dos IFB (una por ISP)
+  modprobe ifb numifbs=2 2>/dev/null || true
+  ip link set ifb0 up 2>/dev/null || true
+  ip link set ifb1 up 2>/dev/null || true
 
-  # 1️⃣ Limpiar reglas anteriores
-  iptables -t mangle -F POSTROUTING 2>/dev/null || true
-  "$TC_BIN" qdisc del dev "$LAN_DEV" root 2>/dev/null || true
+  echo "[TC] Aplicando límites de ancho de banda por ISP (independiente)..."
 
-  # 2️⃣ Leer archivo bandwidth.conf
+  # Limpiar configuraciones previas
+  for dev in "$FIRST_DEV" "$SECOND_DEV" ifb0 ifb1; do
+    "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
+  done
+  "$TC_BIN" qdisc del dev "$FIRST_DEV" ingress 2>/dev/null || true
+  "$TC_BIN" qdisc del dev "$SECOND_DEV" ingress 2>/dev/null || true
+
+  # Leer archivo bandwidth.conf
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -113,27 +121,42 @@ apply_bandwidth_limits() {
     esac
   done < "$BW_FILE"
 
-  local DW_TOTAL=$(( DW1 + DW2 ))
-  [[ $DW_TOTAL -le 0 ]] && DW_TOTAL=1000
-  echo "[TC] ISP1: ${DW1}Kbit | ISP2: ${DW2}Kbit | Total: ${DW_TOTAL}Kbit"
+  echo "[TC] ISP1 ⇢ UP=${UP1}Kbit / DW=${DW1}Kbit"
+  echo "[TC] ISP2 ⇢ UP=${UP2}Kbit / DW=${DW2}Kbit"
 
-  # 3️⃣ Marcar todo el tráfico NATeado hacia LAN
-  iptables -t mangle -A POSTROUTING -o "$LAN_DEV" -j MARK --set-mark 55
+  # =======================
+  # ISP1 — Subida
+  # =======================
+  "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
+  "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
 
-  # 4️⃣ Crear el shaping sobre la interfaz LAN
-  "$TC_BIN" qdisc add dev "$LAN_DEV" root handle 1: htb default 10
-  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:10 htb rate "${DW_TOTAL}Kbit" ceil "${DW_TOTAL}Kbit"
+  # ISP1 — Descarga (redirigir a ifb0)
+  "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
+  "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 \
+    action mirred egress redirect dev ifb0
+  "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
+  "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
 
-  # 5️⃣ Asociar el tráfico marcado con la clase
-  "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip handle 55 fw flowid 1:10
+  # =======================
+  # ISP2 — Subida
+  # =======================
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
+  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
 
-  echo "[TC] Límite activo: LAN ${LAN_DEV} → ${DW_TOTAL} Kbit de descarga total."
+  # ISP2 — Descarga (redirigir a ifb1)
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+  "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 \
+    action mirred egress redirect dev ifb1
+  "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
+  "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
+
+  echo "[TC] Límites activos:"
+  echo " - ISP1 ⇢ Upload=${UP1}Kbit / Download=${DW1}Kbit"
+  echo " - ISP2 ⇢ Upload=${UP2}Kbit / Download=${DW2}Kbit"
 }
 
-apply_bandwidth_limits
-
 # =============================
-# MONITOREO DE CAMBIOS
+# MONITOREO DE CAMBIOS EN bandwidth.conf
 # =============================
 echo "[WATCH] Monitoreando cambios en bandwidth.conf..."
 LAST_HASH=""
@@ -141,7 +164,7 @@ LAST_HASH=""
 while true; do
   CURRENT_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
   if [[ "$CURRENT_HASH" != "$LAST_HASH" && -n "$CURRENT_HASH" ]]; then
-    echo "[WATCH] Cambio detectado en bandwidth.conf, aplicando nuevos límites..."
+    echo "[WATCH] Cambio detectado en bandwidth.conf → aplicando nuevos límites..."
     apply_bandwidth_limits
     LAST_HASH="$CURRENT_HASH"
   fi
