@@ -80,8 +80,8 @@ nft add chain ip nat postrouting { type nat hook postrouting priority 100\; poli
 
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8 comment \"Admin DNS UDP\"
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8 comment \"Admin DNS TCP\"
-nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.0/24 udp dport 53 dnat to 8.8.8.8 comment \"Clients DNS UDP\"
-nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.0/24 tcp dport 53 dnat to 8.8.8.8 comment \"Clients DNS TCP\"
+nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.2 udp dport 53 dnat to 8.8.8.8 comment \"Clients DNS UDP\"
+nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.2 tcp dport 53 dnat to 8.8.8.8 comment \"Clients DNS TCP\"
 
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 192.168.30.2 drop comment \"Block NAT clients to Zabbix\"
 nft add rule ip nat postrouting oifname "vlan30" ip saddr 192.168.20.0/24 drop comment \"Block SNAT clients to Zabbix\"
