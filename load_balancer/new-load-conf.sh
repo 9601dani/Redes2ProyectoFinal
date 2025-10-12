@@ -39,7 +39,7 @@ ip route replace default via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  table $FIRST_TA
 ip route replace default via "$SECOND_GATEWAY" dev "$SECOND_DEV" table $SECOND_TABLE
 
 # =============================
-# DEFAULT MULTIPATH INICIAL (CORREGIDO TYPO)
+# DEFAULT MULTIPATH INICIAL
 # =============================
 ip route replace default scope global \
   nexthop via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  weight 5 \
@@ -87,30 +87,62 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# CONTROL DE ANCHO DE BANDA CON IFB
+# CONTROL DE ANCHO DE BANDA
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] Aplicando límites de ancho de banda con IFB..."
-
-  # Cargar módulo IFB si no está cargado
-  modprobe ifb numifbs=2 2>/dev/null || true
+  echo "[TC] Aplicando límites de ancho de banda..."
 
   # 1️⃣ Limpiar configuraciones anteriores
   "$TC_BIN" qdisc del dev "$FIRST_DEV" root 2>/dev/null || true
   "$TC_BIN" qdisc del dev "$SECOND_DEV" root 2>/dev/null || true
   "$TC_BIN" qdisc del dev "$FIRST_DEV" ingress 2>/dev/null || true
   "$TC_BIN" qdisc del dev "$SECOND_DEV" ingress 2>/dev/null || true
-  "$TC_BIN" qdisc del dev ifb0 root 2>/dev/null || true
-  "$TC_BIN" qdisc del dev ifb1 root 2>/dev/null || true
 
-  ip link set dev ifb0 down 2>/dev/null || true
-  ip link set dev ifb1 down 2>/dev/null || true
+  # 2️⃣ Cargar y crear interfaces IFB
+  echo "[TC] Configurando interfaces IFB para control de descarga..."
+  
+  # Cargar el módulo IFB
+  if ! lsmod | grep -q "^ifb"; then
+    modprobe ifb numifbs=2 2>/dev/null || true
+    sleep 1
+  fi
+  
+  local USE_IFB=0
+  
+  # Verificar y crear ifb0
+  if ! ip link show ifb0 &>/dev/null; then
+    echo "[TC] Creando interfaz ifb0..."
+    ip link add ifb0 type ifb 2>/dev/null || true
+  fi
+  
+  # Verificar y crear ifb1
+  if ! ip link show ifb1 &>/dev/null; then
+    echo "[TC] Creando interfaz ifb1..."
+    ip link add ifb1 type ifb 2>/dev/null || true
+  fi
+  
+  # Verificar que ambas existen
+  if ip link show ifb0 &>/dev/null && ip link show ifb1 &>/dev/null; then
+    USE_IFB=1
+    echo "[TC] ✓ Interfaces IFB creadas correctamente"
+    
+    # Limpiar configuraciones anteriores
+    ip link set dev ifb0 down 2>/dev/null || true
+    ip link set dev ifb1 down 2>/dev/null || true
+    "$TC_BIN" qdisc del dev ifb0 root 2>/dev/null || true
+    "$TC_BIN" qdisc del dev ifb1 root 2>/dev/null || true
+    "$TC_BIN" qdisc del dev ifb0 ingress 2>/dev/null || true
+    "$TC_BIN" qdisc del dev ifb1 ingress 2>/dev/null || true
+  else
+    echo "[TC] ⚠ No se pudieron crear interfaces IFB, usando método alternativo"
+    USE_IFB=0
+  fi
 
-  # 2️⃣ Leer configuración de bandwidth
+  # 3️⃣ Leer configuración de bandwidth
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -125,46 +157,60 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # 3️⃣ LÍMITES DE SUBIDA (UPLOAD) - Egress en interfaces WAN
+  # 4️⃣ LÍMITES DE SUBIDA (UPLOAD) - Egress en interfaces WAN
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
-    echo "[TC] Límite de SUBIDA en $FIRST_DEV: ${UP1}Kbit"
+    "$TC_BIN" qdisc add dev "$FIRST_DEV" parent 1:10 handle 10: sfq perturb 10
+    echo "[TC] ✓ Límite de SUBIDA en $FIRST_DEV: ${UP1}Kbit"
   fi
 
   if [[ $UP2 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
-    echo "[TC] Límite de SUBIDA en $SECOND_DEV: ${UP2}Kbit"
+    "$TC_BIN" qdisc add dev "$SECOND_DEV" parent 1:10 handle 10: sfq perturb 10
+    echo "[TC] ✓ Límite de SUBIDA en $SECOND_DEV: ${UP2}Kbit"
   fi
 
-  # 4️⃣ LÍMITES DE DESCARGA (DOWNLOAD) - Usando IFB para tráfico ingress
-  if [[ $DW1 -gt 0 ]]; then
-    # Activar IFB0 para ISP1
-    ip link set dev ifb0 up
-    
-    # Redirigir tráfico ingress de FIRST_DEV a ifb0
-    "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
-    "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
-    
-    # Aplicar límite en ifb0
-    "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
-    "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
-    echo "[TC] Límite de DESCARGA en $FIRST_DEV (via ifb0): ${DW1}Kbit"
-  fi
+  # 5️⃣ LÍMITES DE DESCARGA
+  if [[ $USE_IFB -eq 1 ]]; then
+    # MÉTODO IFB: Más preciso y recomendado
+    if [[ $DW1 -gt 0 ]]; then
+      ip link set dev ifb0 up
+      "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
+      "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
+      "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
+      "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
+      "$TC_BIN" qdisc add dev ifb0 parent 1:10 handle 10: sfq perturb 10
+      echo "[TC] ✓ Límite de DESCARGA en $FIRST_DEV (via ifb0): ${DW1}Kbit"
+    fi
 
-  if [[ $DW2 -gt 0 ]]; then
-    # Activar IFB1 para ISP2
-    ip link set dev ifb1 up
-    
-    # Redirigir tráfico ingress de SECOND_DEV a ifb1
-    "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
-    "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
-    
-    # Aplicar límite en ifb1
-    "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
-    "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
-    echo "[TC] Límite de DESCARGA en $SECOND_DEV (via ifb1): ${DW2}Kbit"
+    if [[ $DW2 -gt 0 ]]; then
+      ip link set dev ifb1 up
+      "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+      "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
+      "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
+      "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
+      "$TC_BIN" qdisc add dev ifb1 parent 1:10 handle 10: sfq perturb 10
+      echo "[TC] ✓ Límite de DESCARGA en $SECOND_DEV (via ifb1): ${DW2}Kbit"
+    fi
+  else
+    # MÉTODO ALTERNATIVO: Usar police en ingress (menos preciso pero funcional)
+    if [[ $DW1 -gt 0 ]]; then
+      local RATE1="${DW1}kbit"
+      local BURST1=$((DW1 * 10))  # burst = 10x rate
+      "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
+      "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip prio 50 u32 match ip src 0.0.0.0/0 police rate "$RATE1" burst "${BURST1}k" drop flowid :1
+      echo "[TC] ✓ Límite de DESCARGA en $FIRST_DEV (police): ${DW1}Kbit"
+    fi
+
+    if [[ $DW2 -gt 0 ]]; then
+      local RATE2="${DW2}kbit"
+      local BURST2=$((DW2 * 10))
+      "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+      "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip prio 50 u32 match ip src 0.0.0.0/0 police rate "$RATE2" burst "${BURST2}k" drop flowid :1
+      echo "[TC] ✓ Límite de DESCARGA en $SECOND_DEV (police): ${DW2}Kbit"
+    fi
   fi
 
   echo "[TC] Configuración aplicada correctamente."
