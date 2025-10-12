@@ -3,15 +3,16 @@
 table ip nat {
 	chain prerouting {
 		type nat hook prerouting priority 0; policy accept;
-		
-		iif "enp55s0" tcp dport {80,443} redirect to :3128
+		ip daddr 25.38.240.194 tcp dport 80 dnat to 192.168.40.2
 	}
 
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
+
 		oif "enx00e04c360054" masquerade
 		oif "enp55s0" masquerade
 		oif "wlo1" masquerade
+		iif "ham0" oif "enp55s0" masquerade
 	}
 }
 
@@ -19,12 +20,14 @@ table ip filter {
 	chain input {
         	type filter hook input priority 0; policy drop;
 
+		tcp dport 5000 accept
         	ct state established,related accept
         	iif "lo" accept
 
+		iif "ham0" accept
 	        iif "enp55s0" tcp dport { 22, 5000, 3128} accept
-			iif "enp55s0" icmp type echo-request accept
-			iif "enx00e04c360054" icmp type echo-request accept
+		iif "enp55s0" icmp type echo-request accept
+		iif "enx00e04c360054" icmp type echo-request accept
     	}
 
 	chain forward {
@@ -32,6 +35,9 @@ table ip filter {
 
 		ct state established,related accept
 
+
+		iif "ham0" oif "enp55s0" accept
+		iif "enp55s0" oif "ham0" ct state established, related accept
 	        iif "enp55s0" oifname "enx00e04c360054" accept
 		iif "enp55s0" oif "wlo1" accept
 		iif "enp55s0" tcp dport {80,443,22,10050,10051, 161, 5000} accept
