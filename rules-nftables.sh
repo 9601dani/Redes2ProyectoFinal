@@ -20,27 +20,21 @@ nft add rule inet filter input ip saddr 192.168.10.2 tcp dport 22 accept
 
 nft add rule inet filter forward ct state established,related accept
 
+# Permitir tráfico de retorno desde Internet
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan10" ip daddr 192.168.10.2 accept comment \"Allow return traffic to Admin\"
-
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan20" ip daddr 192.168.20.0/24 accept comment \"Allow return traffic to Clients\"
 
+# Bloquear clientes a Zabbix
 nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Block all clients to zabbix\"
 
-nft add rule inet filter forward iifname "vlan20" oifname "enx00e04c36037b" tcp dport 22 drop comment \"Block SSH from clients to Internet\"
-nft add rule inet filter forward iifname "vlan20" oifname "enx00e04c36037b" ip protocol icmp drop comment \"Block ICMP from clients to Internet\"
-
+# Admin - Acceso completo
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
-
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "enx00e04c36037b" accept comment \"Admin full Internet access\"
 
-# Clientes a WordPress
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Clients to wordpress\"
-
-# Clientes a Internet
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "enx00e04c36037b" tcp dport { 80, 443 } accept comment \"Clients HTTP/HTTPS\"
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "enx00e04c36037b" udp dport { 53, 443 } accept comment \"Clients DNS and QUIC\"
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "enx00e04c36037b" tcp dport 53 accept comment \"Clients DNS TCP\"
+# Clientes - Acceso completo igual que Admin
+nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Clients to WordPress\"
+nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "enx00e04c36037b" accept comment \"Clients full Internet access\"
 
 # Zabbix a WordPress
 nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Zabbix to wordpress monitoring\"
@@ -55,7 +49,7 @@ nft add rule inet filter forward iifname "vlan30" oifname "enx00e04c36037b" ip s
 
 echo "IPs permitidas"
 counter=1
-while IFS= read -r ip; do
+while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
 	nft add rule inet filter forward ip saddr $ip accept comment \"Allow ip $counter\"
 	echo "  + IP: $ip"
@@ -64,7 +58,7 @@ done < $ACCESS_IP
 
 echo "MACs permitidas"
 counter=1
-while IFS= read -r mac; do
+while IFS= read -r mac || [ -n "$mac" ]; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
 	nft add rule inet filter forward ether saddr $mac accept comment \"Allow mac $counter\"
 	echo "  + MAC: $mac"
@@ -78,17 +72,19 @@ nft add table ip nat
 nft add chain ip nat prerouting { type nat hook prerouting priority -100 \;} 
 nft add chain ip nat postrouting { type nat hook postrouting priority 100\; policy accept\; }
 
+# DNS NAT para Admin y Clientes
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 udp dport 53 dnat to 8.8.8.8 comment \"Admin DNS UDP\"
 nft add rule ip nat prerouting iifname "vlan10" ip saddr 192.168.10.2 tcp dport 53 dnat to 8.8.8.8 comment \"Admin DNS TCP\"
-nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.2 udp dport 53 dnat to 8.8.8.8 comment \"Clients DNS UDP\"
-nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.2 tcp dport 53 dnat to 8.8.8.8 comment \"Clients DNS TCP\"
+nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.0/24 udp dport 53 dnat to 8.8.8.8 comment \"Clients DNS UDP\"
+nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.0/24 tcp dport 53 dnat to 8.8.8.8 comment \"Clients DNS TCP\"
 
+# Bloqueos NAT
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 192.168.30.2 drop comment \"Block NAT clients to Zabbix\"
 nft add rule ip nat postrouting oifname "vlan30" ip saddr 192.168.20.0/24 drop comment \"Block SNAT clients to Zabbix\"
 
 #Bloquear Clientes y Zabbix hacia proxy
-nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.1.2 drop comment \"Block NAT clients to Proxy\"
-nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.1.2 drop comment \"Block SNAT clients to Proxy\"
+#nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.1.2 drop comment \"Block NAT clients to Proxy\"
+#nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.1.2 drop comment \"Block SNAT clients to Proxy\"
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.1.2 drop comment \"Block NAT Zabbix to Proxy\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 drop comment \"Block SNAT Zabbix to Proxy\"
 
