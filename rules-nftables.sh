@@ -56,9 +56,7 @@ counter=1
 while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
 	
-	# Permitir SOLO si NO viene de vlan20
-	nft add rule inet filter forward ip saddr $ip iifname != "vlan20" accept comment \"Allow ip $counter\"
-	echo "  + IP: $ip (bloqueado desde vlan20)"
+	nft add rule inet filter forward ip saddr $ip oifname != "vlan30" accept comment \"Allow ip $counter\"
 	counter=$((counter + 1))
 done < $ACCESS_IP
 
@@ -67,10 +65,7 @@ echo "Cargando MACs permitidas (excluye vlan20)"
 counter=1
 while IFS= read -r mac || [ -n "$mac" ]; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
-	
-	# Permitir SOLO si NO viene de vlan20
-	nft add rule inet filter forward ether saddr $mac iifname != "vlan20" accept comment \"Allow mac $counter\"
-	echo "  + MAC: $mac (bloqueado desde vlan20)"
+	nft add rule inet filter forward ether saddr $mac oifname != "vlan30" accept comment \"Allow mac $counter\"
 	counter=$((counter + 1))
 done < $ACCESS_MAC
 
