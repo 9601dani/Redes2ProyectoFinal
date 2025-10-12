@@ -9,7 +9,7 @@ nft flush ruleset
 
 nft add table inet filter
 nft add chain inet filter input { type filter hook input priority 0\; policy accept \; }
-nft add chain inet filter forward { type filter hook forward priority 0\; policy accept \; }
+nft add chain inet filter forward { type filter hook forward priority 0\; policy drop \; }
 nft add chain inet filter output { type filter hook output priority 0\; policy accept \; }
 
 nft add rule inet filter input iif lo accept
@@ -18,15 +18,20 @@ nft add rule inet filter input ip protocol icmp accept
 nft add rule inet filter input ip6 nexthdr icmpv6 accept
 nft add rule inet filter input ip saddr 192.168.10.2 tcp dport 22 accept
 
+# ORDEN CRÍTICO DE REGLAS
 nft add rule inet filter forward ct state established,related accept
 
 # Permitir tráfico de retorno desde Internet
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan10" ip daddr 192.168.10.2 accept comment \"Allow return traffic to Admin\"
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan20" ip daddr 192.168.20.0/24 accept comment \"Allow return traffic to Clients\"
 
-# BLOQUEOS PRIORITARIOS DE CLIENTES - DEBEN IR PRIMERO
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Block Clients to Zabbix\"
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport 22 drop comment \"Block Clients SSH to WordPress\"
+# ===== BLOQUEOS ABSOLUTOS - PRIMERA PRIORIDAD =====
+# Bloquear TODO el tráfico de vlan20 hacia vlan30 (Zabbix)
+nft add rule inet filter forward iifname "vlan20" oifname "vlan30" drop comment \"Block ALL Clients to Zabbix VLAN\"
+# Bloquear por IP también por seguridad adicional
+nft add rule inet filter forward iifname "vlan20" ip daddr 192.168.30.2 drop comment \"Block ALL Clients to Zabbix IP\"
+# Bloquear SSH a WordPress
+nft add rule inet filter forward iifname "vlan20" oifname "vlan40" tcp dport 22 drop comment \"Block Clients SSH to WordPress\"
 
 # Admin - Acceso completo
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
@@ -54,21 +59,20 @@ echo "IPs permitidas"
 counter=1
 while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
-	nft add rule inet filter forward ip saddr $ip oifname "vlan30" ip daddr 192.168.30.2 counter comment \"Blocked by rule - IP $counter to Zabbix\"
 	nft add rule inet filter forward ip saddr $ip accept comment \"Allow ip $counter\"
 	echo "  + IP: $ip"
 	counter=$((counter + 1))
 done < $ACCESS_IP
 
-echo "MACs permitidas (excepto bloqueos existentes)"
+echo "MACs permitidas"
 counter=1
 while IFS= read -r mac || [ -n "$mac" ]; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
-	nft add rule inet filter forward ether saddr $mac oifname "vlan30" counter comment \"Blocked by rule - MAC $counter to Zabbix\"
 	nft add rule inet filter forward ether saddr $mac accept comment \"Allow mac $counter\"
 	echo "  + MAC: $mac"
 	counter=$((counter + 1))
 done < $ACCESS_MAC
+
 nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
 echo "Configurando tabla NAT"
