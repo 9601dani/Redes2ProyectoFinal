@@ -18,7 +18,7 @@ echo "Leyendo configuración de VLANs desde $VLAN_CONFIG"
 
 echo "Configurando VLANs..."
 counter=1
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
     [[ -z $line || $line =~ ^[[:space:]]*# ]] && continue
     
     read -r vlan_id vlan_name vlan_ip <<< "$line"
