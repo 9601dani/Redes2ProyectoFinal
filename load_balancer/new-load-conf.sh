@@ -94,22 +94,15 @@ apply_bandwidth_limits() {
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] Reaplicando límites de ancho de banda (con IFB activo)..."
+  echo "[TC] Aplicando límites en LAN con marcado de iptables..."
 
-  # Cargar módulo IFB
-  modprobe ifb numifbs=1 2>/dev/null || true
-  ip link set ifb0 down 2>/dev/null || true
-  ip link delete ifb0 2>/dev/null || true
-  ip link add ifb0 type ifb
-  ip link set ifb0 up
-
-  # Limpiar colas previas
-  for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV" ifb0; do
+  # 1️⃣ Limpiar reglas previas
+  iptables -t mangle -F POSTROUTING 2>/dev/null || true
+  for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
-    "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
   done
 
-  # Leer archivo de configuración
+  # 2️⃣ Leer configuración de bandwidth.conf
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -122,24 +115,20 @@ apply_bandwidth_limits() {
     esac
   done < "$BW_FILE"
 
-  echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
+  local DW_TOTAL=$(( DW1 + DW2 ))
+  echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit | Total LAN=${DW_TOTAL}Kbit"
 
-  # Subida (egress normal)
-  "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
-  "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit"
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 20
-  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:20 htb rate "${UP2}Kbit"
+  # 3️⃣ Marcar tráfico de salida hacia la LAN (descargas)
+  iptables -t mangle -A POSTROUTING -o "$LAN_DEV" -j MARK --set-mark 99
 
-  # Descarga (redirigida mediante IFB)
-  "$TC_BIN" qdisc add dev "$FIRST_DEV" ingress
-  "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" ingress
-  "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
+  # 4️⃣ Crear cola HTB en LAN_DEV
+  "$TC_BIN" qdisc add dev "$LAN_DEV" root handle 1: htb default 10
+  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:10 htb rate "${DW_TOTAL}Kbit" ceil "${DW_TOTAL}Kbit"
 
-  "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 1
-  "$TC_BIN" class add dev ifb0 parent 1: classid 1:1 htb rate "$((DW1 + DW2))Kbit" ceil "$((DW1 + DW2))Kbit"
+  # 5️⃣ Asociar tráfico marcado con la clase
+  "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip handle 99 fw flowid 1:10
 
-  echo "[TC] Límite de DESCARGA total activo (${DW1}+${DW2} = $((DW1 + DW2)) Kbit)"
+  echo "[TC] Límite de descarga aplicado sobre $LAN_DEV (${DW_TOTAL}Kbit total)."
 }
 
 apply_bandwidth_limits
