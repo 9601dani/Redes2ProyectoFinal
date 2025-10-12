@@ -43,7 +43,7 @@ ip route replace default via "$SECOND_GATEWAY" dev "$SECOND_DEV" table $SECOND_T
 # =============================
 ip route replace default scope global \
   nexthop via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  weight 5 \
-  nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
+  nexhop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
 
 # =============================
 # NAT Y MARCAS
@@ -99,26 +99,18 @@ apply_bandwidth_limits() {
   # ==========================
   # CREAR Y VALIDAR IFB0
   # ==========================
-  echo "[TC] Preparando interfaz virtual IFB para control de descarga..."
-
+  modprobe sch_htb 2>/dev/null || true
+  modprobe act_mirred 2>/dev/null || true
   modprobe ifb numifbs=1 || { echo "[ERROR] No se pudo cargar el módulo IFB"; return; }
 
-  # Si ya existe, eliminarla
   if ip link show ifb0 &>/dev/null; then
     ip link set ifb0 down 2>/dev/null || true
     ip link delete ifb0 2>/dev/null || true
   fi
+  ip link add ifb0 type ifb
+  ip link set ifb0 up
 
-  # Crear interfaz
-  ip link add ifb0 type ifb 2>/dev/null || {
-    echo "[ERROR] No se pudo crear ifb0. Reintentando..."
-    modprobe -r ifb 2>/dev/null || true
-    modprobe ifb numifbs=1 || true
-    ip link add ifb0 type ifb || { echo "[FATAL] No se pudo crear ifb0. Abortando control de descarga."; return; }
-  }
-
-  ip link set ifb0 up || { echo "[ERROR] No se pudo activar ifb0"; return; }
-  echo "[TC] Interfaz ifb0 creada correctamente:"
+  echo "[TC] Interfaz ifb0 activa:"
   ip link show ifb0 | grep ifb0
 
   # ==========================
@@ -144,6 +136,8 @@ apply_bandwidth_limits() {
     esac
   done < "$BW_FILE"
 
+  [[ "$DW1" -eq 0 || "$DW2" -eq 0 ]] && { echo "[ERROR] DW1 o DW2 vacíos (bandwidth.conf mal leído)"; return; }
+
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
   # ==========================
@@ -158,7 +152,7 @@ apply_bandwidth_limits() {
   "$TC_BIN" filter add dev "$SECOND_DEV" parent 1: protocol ip prio 1 u32 match ip src 10.1.0.0/16 flowid 1:21
 
   # ==========================
-  # LIMITES DE DESCARGA (INGRESS usando IFB)
+  # LIMITES DE DESCARGA (INGRESS via IFB)
   # ==========================
   "$TC_BIN" qdisc add dev "$FIRST_DEV" ingress
   "$TC_BIN" qdisc add dev "$SECOND_DEV" ingress
@@ -170,6 +164,7 @@ apply_bandwidth_limits() {
   "$TC_BIN" class add dev ifb0 parent 1: classid 1:20 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
 
   echo "[TC] Límite aplicado exitosamente con IFB (control de bajada activo)"
+  "$TC_BIN" -s class show dev ifb0
 }
 
 apply_bandwidth_limits
