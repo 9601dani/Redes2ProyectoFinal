@@ -9,7 +9,7 @@ nft flush ruleset
 
 nft add table inet filter
 nft add chain inet filter input { type filter hook input priority 0\; policy accept \; }
-nft add chain inet filter forward { type filter hook forward priority 0\; policy drop \; }
+nft add chain inet filter forward { type filter hook forward priority 0\; policy accept \; }
 nft add chain inet filter output { type filter hook output priority 0\; policy accept \; }
 
 nft add rule inet filter input iif lo accept
@@ -54,20 +54,21 @@ echo "IPs permitidas"
 counter=1
 while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
+	nft add rule inet filter forward ip saddr $ip oifname "vlan30" ip daddr 192.168.30.2 counter comment \"Blocked by rule - IP $counter to Zabbix\"
 	nft add rule inet filter forward ip saddr $ip accept comment \"Allow ip $counter\"
 	echo "  + IP: $ip"
 	counter=$((counter + 1))
 done < $ACCESS_IP
 
-echo "MACs permitidas"
+echo "MACs permitidas (excepto bloqueos existentes)"
 counter=1
 while IFS= read -r mac || [ -n "$mac" ]; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
+	nft add rule inet filter forward ether saddr $mac oifname "vlan30" counter comment \"Blocked by rule - MAC $counter to Zabbix\"
 	nft add rule inet filter forward ether saddr $mac accept comment \"Allow mac $counter\"
 	echo "  + MAC: $mac"
 	counter=$((counter + 1))
 done < $ACCESS_MAC
-
 nft add rule inet filter forward log prefix \"NFT-REJECT: \" drop
 
 echo "Configurando tabla NAT"
