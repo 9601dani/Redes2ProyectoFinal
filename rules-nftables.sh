@@ -24,7 +24,7 @@ nft add rule inet filter forward ct state related,established accept
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan10" ip daddr 192.168.10.2 accept comment \"Return to Admin\"
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan20" ip daddr 192.168.20.0/24 accept comment \"Return to Clients\"
 
-# ===== BLOQUEOS ABSOLUTOS - MÁXIMA PRIORIDAD =====
+# ===== BLOQUEOS ABSOLUTOS =====
 echo "=== APLICANDO BLOQUEOS CRÍTICOS ==="
 nft add rule inet filter forward iifname "vlan20" oifname "vlan30" counter drop comment \"BLOCK vlan20 to vlan30\"
 nft add rule inet filter forward iifname "vlan20" ip daddr 192.168.30.0/30 counter drop comment \"BLOCK vlan20 to Zabbix\"
@@ -50,35 +50,27 @@ nft add rule inet filter forward iifname "vlan40" oifname "enx00e04c36037b" ip s
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan30" ip saddr 10.1.1.2 ip daddr 192.168.30.2 accept comment \"Proxy to Zabbix\"
 nft add rule inet filter forward iifname "vlan30" oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 accept comment \"Zabbix to Proxy\"
 
-# ===== IPs PERMITIDAS (con excepciones) =====
-echo "Cargando IPs permitidas (con excepciones para bloqueos)"
+# ===== IPs PERMITIDAS - SOLO SI NO ES VLAN20 =====
+echo "Cargando IPs permitidas (excluye vlan20)"
 counter=1
 while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
 	
-	# NO permitir si viene de vlan20 hacia vlan30
-	nft add rule inet filter forward ip saddr $ip iifname "vlan20" oifname "vlan30" drop comment \"Exception: IP $counter blocked to Zabbix\"
-	nft add rule inet filter forward ip saddr $ip iifname "vlan20" ip daddr 192.168.30.0/30 drop comment \"Exception: IP $counter blocked to Zabbix subnet\"
-	
-	# Permitir el resto
-	nft add rule inet filter forward ip saddr $ip accept comment \"Allow ip $counter\"
-	echo "  + IP: $ip (con excepción a Zabbix)"
+	# Permitir SOLO si NO viene de vlan20
+	nft add rule inet filter forward ip saddr $ip iifname != "vlan20" accept comment \"Allow ip $counter (not from vlan20)\"
+	echo "  + IP: $ip (bloqueado desde vlan20)"
 	counter=$((counter + 1))
 done < $ACCESS_IP
 
-# ===== MACs PERMITIDAS (con excepciones) =====
-echo "Cargando MACs permitidas (con excepciones para bloqueos)"
+# ===== MACs PERMITIDAS - SOLO SI NO ES VLAN20 =====
+echo "Cargando MACs permitidas (excluye vlan20)"
 counter=1
 while IFS= read -r mac || [ -n "$mac" ]; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
 	
-	# NO permitir si viene de vlan20 hacia vlan30
-	nft add rule inet filter forward ether saddr $mac iifname "vlan20" oifname "vlan30" drop comment \"Exception: MAC $counter blocked to Zabbix\"
-	nft add rule inet filter forward ether saddr $mac iifname "vlan20" ip daddr 192.168.30.0/30 drop comment \"Exception: MAC $counter blocked to Zabbix subnet\"
-	
-	# Permitir el resto
-	nft add rule inet filter forward ether saddr $mac accept comment \"Allow mac $counter\"
-	echo "  + MAC: $mac (con excepción a Zabbix)"
+	# Permitir SOLO si NO viene de vlan20
+	nft add rule inet filter forward ether saddr $mac iifname != "vlan20" accept comment \"Allow mac $counter (not from vlan20)\"
+	echo "  + MAC: $mac (bloqueado desde vlan20)"
 	counter=$((counter + 1))
 done < $ACCESS_MAC
 
