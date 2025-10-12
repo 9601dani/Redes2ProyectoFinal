@@ -87,7 +87,7 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# CONTROL DE ANCHO DE BANDA AVANZADO
+# CONTROL DE ANCHO DE BANDA (HTB + IFB)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
@@ -96,21 +96,42 @@ apply_bandwidth_limits() {
 
   echo "[TC] Reaplicando límites de ancho de banda (HTB + IFB)..."
 
-  # Limpiar previos
-  modprobe ifb numifbs=1 2>/dev/null || true
-  ip link set dev ifb0 down 2>/dev/null || true
-  ip link delete ifb0 2>/dev/null || true
-  modprobe ifb || true
-  ip link add ifb0 type ifb
-  ip link set ifb0 up
+  # ==========================
+  # CREAR Y VALIDAR IFB0
+  # ==========================
+  echo "[TC] Preparando interfaz virtual IFB para control de descarga..."
 
-  # Limpiar colas previas
+  modprobe ifb numifbs=1 || { echo "[ERROR] No se pudo cargar el módulo IFB"; return; }
+
+  # Si ya existe, eliminarla
+  if ip link show ifb0 &>/dev/null; then
+    ip link set ifb0 down 2>/dev/null || true
+    ip link delete ifb0 2>/dev/null || true
+  fi
+
+  # Crear interfaz
+  ip link add ifb0 type ifb 2>/dev/null || {
+    echo "[ERROR] No se pudo crear ifb0. Reintentando..."
+    modprobe -r ifb 2>/dev/null || true
+    modprobe ifb numifbs=1 || true
+    ip link add ifb0 type ifb || { echo "[FATAL] No se pudo crear ifb0. Abortando control de descarga."; return; }
+  }
+
+  ip link set ifb0 up || { echo "[ERROR] No se pudo activar ifb0"; return; }
+  echo "[TC] Interfaz ifb0 creada correctamente:"
+  ip link show ifb0 | grep ifb0
+
+  # ==========================
+  # LIMPIAR COLAS PREVIAS
+  # ==========================
   for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV" ifb0; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
     "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
   done
 
-  # Leer archivo de límites
+  # ==========================
+  # LEER LIMITES DESDE ARCHIVO
+  # ==========================
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -125,7 +146,9 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # Subida (egress)
+  # ==========================
+  # LIMITES DE SUBIDA (EGRESS)
+  # ==========================
   "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
   "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
   "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
@@ -134,7 +157,9 @@ apply_bandwidth_limits() {
   "$TC_BIN" filter add dev "$FIRST_DEV" parent 1: protocol ip prio 1 u32 match ip src 10.1.0.0/16 flowid 1:11
   "$TC_BIN" filter add dev "$SECOND_DEV" parent 1: protocol ip prio 1 u32 match ip src 10.1.0.0/16 flowid 1:21
 
-  # Descarga (ingress usando IFB)
+  # ==========================
+  # LIMITES DE DESCARGA (INGRESS usando IFB)
+  # ==========================
   "$TC_BIN" qdisc add dev "$FIRST_DEV" ingress
   "$TC_BIN" qdisc add dev "$SECOND_DEV" ingress
   "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
@@ -143,9 +168,6 @@ apply_bandwidth_limits() {
   "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 30
   "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
   "$TC_BIN" class add dev ifb0 parent 1: classid 1:20 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
-
-  "$TC_BIN" filter add dev ifb0 parent 1: protocol ip prio 1 handle 60 fw flowid 1:10
-  "$TC_BIN" filter add dev ifb0 parent 1: protocol ip prio 2 handle 70 fw flowid 1:20
 
   echo "[TC] Límite aplicado exitosamente con IFB (control de bajada activo)"
 }
