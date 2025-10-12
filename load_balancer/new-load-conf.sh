@@ -94,15 +94,13 @@ apply_bandwidth_limits() {
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] Aplicando límites en LAN con marcado de iptables..."
+  echo "[TC] Aplicando límites reales de descarga en la LAN (post-NAT)..."
 
-  # 1️⃣ Limpiar reglas previas
+  # 1️⃣ Limpiar reglas anteriores
   iptables -t mangle -F POSTROUTING 2>/dev/null || true
-  for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
-    "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
-  done
+  "$TC_BIN" qdisc del dev "$LAN_DEV" root 2>/dev/null || true
 
-  # 2️⃣ Leer configuración de bandwidth.conf
+  # 2️⃣ Leer archivo bandwidth.conf
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -116,19 +114,20 @@ apply_bandwidth_limits() {
   done < "$BW_FILE"
 
   local DW_TOTAL=$(( DW1 + DW2 ))
-  echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit | Total LAN=${DW_TOTAL}Kbit"
+  [[ $DW_TOTAL -le 0 ]] && DW_TOTAL=1000
+  echo "[TC] ISP1: ${DW1}Kbit | ISP2: ${DW2}Kbit | Total: ${DW_TOTAL}Kbit"
 
-  # 3️⃣ Marcar tráfico de salida hacia la LAN (descargas)
-  iptables -t mangle -A POSTROUTING -o "$LAN_DEV" -j MARK --set-mark 99
+  # 3️⃣ Marcar todo el tráfico NATeado hacia LAN
+  iptables -t mangle -A POSTROUTING -o "$LAN_DEV" -j MARK --set-mark 55
 
-  # 4️⃣ Crear cola HTB en LAN_DEV
+  # 4️⃣ Crear el shaping sobre la interfaz LAN
   "$TC_BIN" qdisc add dev "$LAN_DEV" root handle 1: htb default 10
   "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:10 htb rate "${DW_TOTAL}Kbit" ceil "${DW_TOTAL}Kbit"
 
-  # 5️⃣ Asociar tráfico marcado con la clase
-  "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip handle 99 fw flowid 1:10
+  # 5️⃣ Asociar el tráfico marcado con la clase
+  "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip handle 55 fw flowid 1:10
 
-  echo "[TC] Límite de descarga aplicado sobre $LAN_DEV (${DW_TOTAL}Kbit total)."
+  echo "[TC] Límite activo: LAN ${LAN_DEV} → ${DW_TOTAL} Kbit de descarga total."
 }
 
 apply_bandwidth_limits
