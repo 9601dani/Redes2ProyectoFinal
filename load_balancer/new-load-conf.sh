@@ -87,26 +87,30 @@ while IFS= read -r raw; do
 done < "$RULES_FILE"
 
 # =============================
-# FUNCIÓN DE ANCHO DE BANDA AVANZADA
+# CONTROL DE ANCHO DE BANDA AVANZADO
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] Reaplicando límites de ancho de banda avanzados..."
+  echo "[TC] Reaplicando límites de ancho de banda (HTB + IFB)..."
 
-  # Limpieza previa
-  for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
+  # Limpiar previos
+  modprobe ifb numifbs=1 2>/dev/null || true
+  ip link set dev ifb0 down 2>/dev/null || true
+  ip link delete ifb0 2>/dev/null || true
+  modprobe ifb || true
+  ip link add ifb0 type ifb
+  ip link set ifb0 up
+
+  # Limpiar colas previas
+  for dev in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV" ifb0; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
+    "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
   done
 
-  # Crear colas HTB raíz
-  "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10 r2q 100
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10 r2q 100
-  "$TC_BIN" qdisc add dev "$LAN_DEV"    root handle 1: htb default 10 r2q 100
-
-  # Leer ancho de banda desde bandwidth.conf
+  # Leer archivo de límites
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -119,48 +123,38 @@ apply_bandwidth_limits() {
     esac
   done < "$BW_FILE"
 
-  echo "[TC] ISP1($FIRST_DEV): UP=${UP1}Kbit DW=${DW1}Kbit | ISP2($SECOND_DEV): UP=${UP2}Kbit DW=${DW2}Kbit"
+  echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # ===============================
-  # CONTROL DE SUBIDA (UPLOAD)
-  # ===============================
-  "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "$((UP1 + UP1/10))Kbit"
-  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:21 htb rate "${UP2}Kbit" ceil "$((UP2 + UP2/10))Kbit"
-  "$TC_BIN" qdisc add dev "$FIRST_DEV"  parent 1:11 handle 111: fq_codel
-  "$TC_BIN" qdisc add dev "$SECOND_DEV" parent 1:21 handle 121: fq_codel
+  # Subida (egress)
+  "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
+  "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:11 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
+  "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:21 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
 
-  # Filtros para subida (paquetes saliendo hacia Internet)
-  "$TC_BIN" filter add dev "$FIRST_DEV"  parent 1: protocol ip prio 1 u32 match ip src 10.1.0.0/16 flowid 1:11
+  "$TC_BIN" filter add dev "$FIRST_DEV" parent 1: protocol ip prio 1 u32 match ip src 10.1.0.0/16 flowid 1:11
   "$TC_BIN" filter add dev "$SECOND_DEV" parent 1: protocol ip prio 1 u32 match ip src 10.1.0.0/16 flowid 1:21
 
-  # ===============================
-  # CONTROL DE DESCARGA (DOWNLOAD)
-  # ===============================
-  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:101 htb rate "${DW1}Kbit" ceil "$((DW1 + DW1/10))Kbit"
-  "$TC_BIN" class add dev "$LAN_DEV" parent 1: classid 1:102 htb rate "${DW2}Kbit" ceil "$((DW2 + DW2/10))Kbit"
-  "$TC_BIN" qdisc add dev "$LAN_DEV" parent 1:101 handle 1011: fq_codel
-  "$TC_BIN" qdisc add dev "$LAN_DEV" parent 1:102 handle 1021: fq_codel
+  # Descarga (ingress usando IFB)
+  "$TC_BIN" qdisc add dev "$FIRST_DEV" ingress
+  "$TC_BIN" qdisc add dev "$SECOND_DEV" ingress
+  "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
+  "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
 
-  # Asociar tráfico de cada ISP a su clase respectiva
-  while read -r m; do
-    "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip prio 1 handle "$m" fw flowid 1:101
-  done < "$RUN_DIR/marks_isp1" 2>/dev/null || true
+  "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 30
+  "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
+  "$TC_BIN" class add dev ifb0 parent 1: classid 1:20 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
 
-  while read -r m; do
-    "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip prio 1 handle "$m" fw flowid 1:102
-  done < "$RUN_DIR/marks_isp2" 2>/dev/null || true
+  "$TC_BIN" filter add dev ifb0 parent 1: protocol ip prio 1 handle 60 fw flowid 1:10
+  "$TC_BIN" filter add dev ifb0 parent 1: protocol ip prio 2 handle 70 fw flowid 1:20
 
-  # Filtro general por destino LAN (descargas sin marca → ISP1 por defecto)
-  "$TC_BIN" filter add dev "$LAN_DEV" parent 1: protocol ip prio 10 u32 match ip dst 10.1.0.0/16 flowid 1:101
-
-  echo "[TC] Límites aplicados correctamente (upload y download por ISP controlados)"
+  echo "[TC] Límite aplicado exitosamente con IFB (control de bajada activo)"
 }
 
-# =============================
-# EJECUCIÓN INICIAL Y MONITOREO
-# =============================
 apply_bandwidth_limits
 
+# =============================
+# MONITOREO DE CAMBIOS
+# =============================
 echo "[WATCH] Monitoreando cambios en bandwidth.conf..."
 LAST_HASH=""
 
