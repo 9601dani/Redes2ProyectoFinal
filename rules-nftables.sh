@@ -9,7 +9,7 @@ nft flush ruleset
 
 nft add table inet filter
 nft add chain inet filter input { type filter hook input priority 0\; policy accept \; }
-nft add chain inet filter forward { type filter hook forward priority 0\; policy accept \; }
+nft add chain inet filter forward { type filter hook forward priority 0\; policy drop \; }
 nft add chain inet filter output { type filter hook output priority 0\; policy accept \; }
 
 nft add rule inet filter input iif lo accept
@@ -24,17 +24,19 @@ nft add rule inet filter forward ct state established,related accept
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan10" ip daddr 192.168.10.2 accept comment \"Allow return traffic to Admin\"
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan20" ip daddr 192.168.20.0/24 accept comment \"Allow return traffic to Clients\"
 
-# Bloquear clientes a Zabbix
-nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Block all clients to zabbix\"
+# BLOQUEOS PRIORITARIOS DE CLIENTES - DEBEN IR PRIMERO
+nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Block Clients to Zabbix\"
+nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport 22 drop comment \"Block Clients SSH to WordPress\"
 
 # Admin - Acceso completo
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "enx00e04c36037b" accept comment \"Admin full Internet access\"
 
-# Clientes - Acceso completo igual que Admin
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Clients to WordPress\"
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 22 } drop comment \"Clients to WordPress\"
+# Clientes - Acceso a WordPress (solo HTTP/HTTPS)
+nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Clients HTTP/HTTPS to WordPress\"
+
+# Clientes - Acceso completo a Internet
 nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "enx00e04c36037b" accept comment \"Clients full Internet access\"
 
 # Zabbix a WordPress
@@ -83,9 +85,7 @@ nft add rule ip nat prerouting iifname "vlan20" ip saddr 192.168.20.0/24 tcp dpo
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 192.168.30.2 drop comment \"Block NAT clients to Zabbix\"
 nft add rule ip nat postrouting oifname "vlan30" ip saddr 192.168.20.0/24 drop comment \"Block SNAT clients to Zabbix\"
 
-#Bloquear Clientes y Zabbix hacia proxy
-#nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.1.2 drop comment \"Block NAT clients to Proxy\"
-#nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.1.2 drop comment \"Block SNAT clients to Proxy\"
+#Bloquear Zabbix hacia proxy
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.1.2 drop comment \"Block NAT Zabbix to Proxy\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 drop comment \"Block SNAT Zabbix to Proxy\"
 
