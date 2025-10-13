@@ -71,7 +71,7 @@ ping_test() {
 }
 
 # ============================
-# Cálculo de pesos dinámicos extendido
+# Cálculo de pesos dinámicos
 # ============================
 get_dynamic_weights() {
   local bw_file="$CFG_DIR/bandwidth.conf"
@@ -96,21 +96,19 @@ get_dynamic_weights() {
   local w2=$(( (up2 * 10) / sum ))
   [[ $w1 -lt 1 ]] && w1=1
   [[ $w2 -lt 1 ]] && w2=1
-
-  # Log (solo a stderr, no a stdout)
+ 
   {
     echo "$(date '+%F %T') Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
     local bars1=$(printf "%${w1}s" | tr ' ' ' ')
     local bars2=$(printf "%${w2}s" | tr ' ' ' ')
     echo "$(date '+%F %T') ⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
   } >&2
-
-  # Solo devolver los valores crudos para read
+ 
   echo "$w1 $w2"
 }
 
 # ============================
-# Aplicar multipath con validación y log extendido
+# Aplicar multipath
 # ============================
 apply_multipath() {
   read W1 W2 <<<"$(get_dynamic_weights)"
@@ -146,7 +144,7 @@ apply_multipath() {
     log "Pesos actuales → W1=$W1 W2=$W2"
     log "Ancho de banda leído: ISP1=${up1}kbps↑/${dw1}kbps↓ ISP2=${up2}kbps↑/${dw2}kbps↓"
 
-    # 🖥️ Monitor visual directo en consola
+    # Monitor visual directo en consola
     echo -e "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo -e "ESTADO DE RUTEO Y PESOS DINÁMICOS"
     echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -172,7 +170,7 @@ force_default() {
 }
 
 # ============================
-#Estados iniciales
+# Estados iniciales
 # ============================
 ISP1_STATE=INIT
 ISP2_STATE=INIT
