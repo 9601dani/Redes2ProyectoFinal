@@ -46,8 +46,8 @@ while IFS= read -r ip || [ -n "$ip" ]; do
 
 	if [[ $ip =~ ^192\.168\.20\. ]]; then
 		# Bloquear hacia Zabbix primero
-		nft add rule inet filter forward ip saddr $ip oifname "vlan30" drop comment \"Block IP $counter (vlan20) to Zabbix\"
-		nft add rule inet filter forward ip saddr $ip ip daddr 192.168.30.0/30 drop comment \"Block IP $counter (vlan20) to Zabbix subnet\"
+		nft add rule inet filter forward ip saddr $ip oifname "vlan30" drop comment \"Block IP $counter to Zabbix\"
+		nft add rule inet filter forward ip saddr $ip ip daddr 192.168.30.0/30 drop comment \"Block IP $counter to Zabbix subnet\"
 		echo "  + IP: $ip (vlan20 - bloqueado a Zabbix, solo Internet)"
 	else
 		echo "  + IP: $ip (solo Internet)"
