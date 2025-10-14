@@ -25,7 +25,6 @@ nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname 
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
 # Clientes - Acceso completo igual que Admin
-nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Clients to Zabbix block\"
 nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 22 } drop comment \"Clients to WordPress\"
 
 # Zabbix a WordPress
