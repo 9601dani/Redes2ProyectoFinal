@@ -9,7 +9,7 @@ nft flush ruleset
 
 nft add table inet filter
 nft add chain inet filter input { type filter hook input priority 0\; policy accept \; }
-nft add chain inet filter forward { type filter hook forward priority 0\; policy accept \; }
+nft add chain inet filter forward { type filter hook forward priority 0\; policy drop \; }
 nft add chain inet filter output { type filter hook output priority 0\; policy accept \; }
 
 nft add rule inet filter input iif lo accept
@@ -19,13 +19,6 @@ nft add rule inet filter input ip6 nexthdr icmpv6 accept
 nft add rule inet filter input ip saddr 192.168.10.2 tcp dport 22 accept
 
 nft add rule inet filter forward ct state established,related accept
-
-# Permitir tráfico de retorno desde Internet
-nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan10" ip daddr 192.168.10.2 accept comment \"Allow return traffic to Admin\"
-nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan20" ip daddr 192.168.20.0/24 accept comment \"Allow return traffic to Clients\"
-
-# Bloquear clientes a Zabbix
-nft add rule inet filter forward iifname "vlan20" oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Block all clients to zabbix\"
 
 # Admin - Acceso completo
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
