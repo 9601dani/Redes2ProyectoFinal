@@ -20,11 +20,11 @@ nft add rule inet filter input ip saddr 192.168.10.2 tcp dport 22 accept
 
 nft add rule inet filter forward ct state established,related accept
 
-# Admin - Acceso completo
+# Admin - Acesso a Zabbix y a Wordpress
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
 
-# Clientes - Acceso completo igual que Admin
+# Clientes a Wordpress
 nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 22 } drop comment \"Clients to WordPress\"
 
 # Zabbix a WordPress
@@ -38,31 +38,27 @@ nft add rule inet filter forward iifname "vlan40" oifname "enx00e04c36037b" ip s
 nft add rule inet filter forward iifname "enx00e04c36037b" oifname "vlan30" ip saddr 10.1.1.2 ip daddr 192.168.30.2 accept comment \"Proxy to Zabbix\"
 nft add rule inet filter forward iifname "vlan30" oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 accept comment \"Zabbix to Proxy\"
 
-echo "IPs permitidas (solo Internet)"
+echo "IPs permitidas"
 counter=1
 while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
 
 	if [[ $ip =~ ^192\.168\.20\. ]]; then
-		# Bloquear hacia Zabbix primero
 		nft add rule inet filter forward ip saddr $ip oifname "vlan30" drop comment \"Block IP $counter to Zabbix\"
 		nft add rule inet filter forward ip saddr $ip ip daddr 192.168.30.0/30 drop comment \"Block IP $counter to Zabbix subnet\"
-		echo "  + IP: $ip (vlan20 - bloqueado a Zabbix, solo Internet)"
-	else
-		echo "  + IP: $ip (solo Internet)"
 	fi
 
-	nft add rule inet filter forward ip saddr $ip oifname "enx00e04c36037b" accept comment \"Allow ip $counter to Internet only\"
-	echo "  + IP: $ip (solo Internet)"
+	nft add rule inet filter forward ip saddr $ip oifname "enx00e04c36037b" accept comment \"Allow ip $counter to Internet\"
+	echo "  + IP: $ip aceptada"
 	counter=$((counter + 1))
 done < $ACCESS_IP
 
-echo "MACs permitidas (solo Internet)"
+echo "MACs permitidas"
 counter=1
 while IFS= read -r mac || [ -n "$mac" ]; do
 	[[ -z $mac || $mac =~ ^[[:space:]]*# ]] && continue
-	nft add rule inet filter forward ether saddr $mac oifname "enx00e04c36037b" accept comment \"Allow mac $counter to Internet only\"
-	echo "  + MAC: $mac (solo Internet)"
+	nft add rule inet filter forward ether saddr $mac oifname "enx00e04c36037b" accept comment \"Allow mac $counter to Internet\"
+	echo "  + MAC: $mac aceptada"
 	counter=$((counter + 1))
 done < $ACCESS_MAC
 
@@ -87,7 +83,7 @@ nft add rule ip nat postrouting oifname "vlan30" ip saddr 192.168.20.0/24 drop c
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.1.2 drop comment \"Block NAT Zabbix to Proxy\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.1.2 drop comment \"Block SNAT Zabbix to Proxy\"
 
-#Bloquear Clientes hacia Sanchez
+#Bloquear Clientes hacia Load Balancer
 nft add rule ip nat prerouting iifname "vlan20" ip daddr 10.1.2.2 drop comment \"Block NAT clients to LB\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/24 ip daddr 10.1.2.2 drop comment \"Block SNAT clients to LB\"
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.2.2 drop comment \"Block NAT Zabbix to LB\"
@@ -103,7 +99,6 @@ nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.20.0/
 nft add rule ip nat prerouting iifname "vlan30" ip daddr 10.1.4.2 drop comment \"Block NAT Zabbix to FW2\"
 nft add rule ip nat postrouting oifname "enx00e04c36037b" ip saddr 192.168.30.2 ip daddr 10.1.4.2 drop comment \"Block SNAT Zabbix to FW2\"
 
-# Masquerade para tráfico saliente a Internet
 nft add rule ip nat postrouting oifname "enx00e04c36037b" masquerade
 
 echo "Configuración completada"

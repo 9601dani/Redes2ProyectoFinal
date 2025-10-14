@@ -14,8 +14,6 @@ echo "Configurando interfaz $INTERFACE2"
 sudo ip link set up $INTERFACE2
 sudo ip addr add 10.1.1.1/30 dev $INTERFACE2
 
-echo "Leyendo configuración de VLANs desde $VLAN_CONFIG"
-
 echo "Configurando VLANs..."
 counter=1
 while IFS= read -r line || [ -n "$line" ]; do
