@@ -23,12 +23,10 @@ nft add rule inet filter forward ct state established,related accept
 # Admin - Acceso completo
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan30" ip daddr 192.168.30.2 tcp dport { 22, 80, 443, 10050, 10051 } accept comment \"Admin to Zabbix\"
 nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 80, 443 } accept comment \"Admin to WordPress\"
-#nft add rule inet filter forward iifname "vlan10" ip saddr 192.168.10.2 oifname "enx00e04c36037b" accept comment \"Admin full Internet access\"
 
 # Clientes - Acceso completo igual que Admin
 nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan30" ip daddr 192.168.30.2 drop comment \"Clients to Zabbix block\"
 nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "vlan40" ip daddr 192.168.40.2 tcp dport { 22 } drop comment \"Clients to WordPress\"
-#nft add rule inet filter forward iifname "vlan20" ip saddr 192.168.20.0/24 oifname "enx00e04c36037b" accept comment \"Clients full Internet access\"
 
 # Zabbix a WordPress
 nft add rule inet filter forward iifname "vlan30" oifname "vlan40" ip saddr 192.168.30.2 ip daddr 192.168.40.2 accept comment \"Zabbix to wordpress monitoring\"
@@ -45,6 +43,16 @@ echo "IPs permitidas (solo Internet)"
 counter=1
 while IFS= read -r ip || [ -n "$ip" ]; do
 	[[ -z $ip || $ip =~ ^[[:space:]]*# ]] && continue
+
+	if [[ $ip =~ ^192\.168\.20\. ]]; then
+		# Bloquear hacia Zabbix primero
+		nft add rule inet filter forward ip saddr $ip oifname "vlan30" drop comment \"Block IP $counter (vlan20) to Zabbix\"
+		nft add rule inet filter forward ip saddr $ip ip daddr 192.168.30.0/30 drop comment \"Block IP $counter (vlan20) to Zabbix subnet\"
+		echo "  + IP: $ip (vlan20 - bloqueado a Zabbix, solo Internet)"
+	else
+		echo "  + IP: $ip (solo Internet)"
+	fi
+
 	nft add rule inet filter forward ip saddr $ip oifname "enx00e04c36037b" accept comment \"Allow ip $counter to Internet only\"
 	echo "  + IP: $ip (solo Internet)"
 	counter=$((counter + 1))
