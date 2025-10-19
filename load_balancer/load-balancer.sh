@@ -15,7 +15,10 @@ RECOVER_THRESH=2
 TEST_IPS=("8.8.8.8" "1.1.1.1")
 LOG_TAG="load-balancer"
 
-log() { echo "$(date '+%F %T') $*"; logger -t "$LOG_TAG" "$*"; }
+log() { 
+  echo "$(date '+%F %T') [LB-MONITOR] $*"
+  logger -t "$LOG_TAG" "$*"
+}
 
 flush_cache() {
   ip route flush cache >/dev/null 2>&1 || true
@@ -71,93 +74,76 @@ ping_test() {
 }
 
 # ============================
-# Cálculo de pesos dinámicos
+# Validar formato de bandwidth.conf
 # ============================
-get_dynamic_weights() {
+validate_bandwidth_conf() {
+  local bw_file="$1"
+  local line_num=0
+  local errors=0
+  
+  while IFS= read -r raw; do
+    ((line_num++))
+    line="${raw%%#*}"; line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [[ -z "$line" ]] && continue
+    
+    # Validar formato: ISP, UP, DW
+    if [[ ! "$line" =~ ^(ISP[12])[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+      log "ERROR en bandwidth.conf línea $line_num: formato inválido"
+      log "   → Línea: '$line'"
+      log "   → Formato esperado: ISP1, 512, 512"
+      ((errors++))
+    fi
+  done < "$bw_file"
+  
+  return $errors
+}
+
+# ============================
+# Mostrar información de ancho de banda (solo informativo)
+# ============================
+show_bandwidth_info() {
   local bw_file="$CFG_DIR/bandwidth.conf"
-  local up1=512 up2=512
+  
+  # Validar formato primero
+  if ! validate_bandwidth_conf "$bw_file"; then
+    log "bandwidth.conf contiene errores de formato, usando última configuración válida"
+    return 1
+  fi
+  
+  local up1=0 up2=0 dw1=0 dw2=0
 
   if [[ -f "$bw_file" ]]; then
     while IFS=',' read -r ISP UP DW; do
       ISP="$(echo "$ISP" | tr -d '[:space:]')"
       UP="$(echo "$UP" | tr -d '[:space:]')"
+      DW="$(echo "$DW" | tr -d '[:space:]')"
       [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
-      case "$ISP" in
-        ISP1) up1=$UP ;;
-        ISP2) up2=$UP ;;
-      esac
+      [[ "$ISP" == "ISP1" ]] && { up1=$UP; dw1=$DW; }
+      [[ "$ISP" == "ISP2" ]] && { up2=$UP; dw2=$DW; }
     done < "$bw_file"
   fi
 
-  # Calcular pesos proporcionales
-  local sum=$((up1 + up2))
-  [[ $sum -eq 0 ]] && sum=1
-  local w1=$(( (up1 * 10) / sum ))
-  local w2=$(( (up2 * 10) / sum ))
-  [[ $w1 -lt 1 ]] && w1=1
-  [[ $w2 -lt 1 ]] && w2=1
- 
-  {
-    echo "$(date '+%F %T') Ancho de banda leído: ISP1=${up1}kbps ISP2=${up2}kbps"
-    local bars1=$(printf "%${w1}s" | tr ' ' ' ')
-    local bars2=$(printf "%${w2}s" | tr ' ' ' ')
-    echo "$(date '+%F %T') ⚖️ Pesos dinámicos → ISP1=$w1 ${bars1} | ISP2=$w2 ${bars2}"
-  } >&2
- 
-  echo "$w1 $w2"
+  log "📊 Ancho de banda configurado: ISP1=${up1}kbps↑/${dw1}kbps↓ | ISP2=${up2}kbps↑/${dw2}kbps↓"
+  
+  echo "$(date '+%F %T') [LB-MONITOR] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "$(date '+%F %T') [LB-MONITOR] INFORMACIÓN DE ANCHO DE BANDA"
+  echo "$(date '+%F %T') [LB-MONITOR] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  printf "$(date '+%F %T') [LB-MONITOR] ISP1 %-8s | %5skbps↑ / %5skbps↓\n" "$FIRST_DEV" "$up1" "$dw1"
+  printf "$(date '+%F %T') [LB-MONITOR] ISP2 %-8s | %5skbps↑ / %5skbps↓\n" "$SECOND_DEV" "$up2" "$dw2"
+  echo "$(date '+%F %T') [LB-MONITOR] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  
+  return 0
 }
 
 # ============================
-# Aplicar multipath
+# Aplicar configuración según estado
 # ============================
-apply_multipath() {
-  read W1 W2 <<<"$(get_dynamic_weights)"
-
-  # Evitar pesos nulos o inválidos
-  [[ -z "$W1" || -z "$W2" || "$W1" -le 0 || "$W2" -le 0 ]] && {
-    log "Pesos inválidos detectados (W1=$W1, W2=$W2). Se omite actualización de rutas."
-    return
-  }
-
-  if ip -4 route replace default \
-    nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight "$W1" \
-    nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight "$W2" 2>/tmp/ip_error.log; then
-
-    nat_both
-    flush_cache
-    clear_conntrack
-
-    local bw_file="$CFG_DIR/bandwidth.conf"
-    local up1=0 up2=0 dw1=0 dw2=0
-    if [[ -f "$bw_file" ]]; then
-      while IFS=',' read -r ISP UP DW; do
-        ISP="$(echo "$ISP" | tr -d '[:space:]')"
-        UP="$(echo "$UP" | tr -d '[:space:]')"
-        DW="$(echo "$DW" | tr -d '[:space:]')"
-        [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
-        [[ "$ISP" == "ISP1" ]] && { up1=$UP; dw1=$DW; }
-        [[ "$ISP" == "ISP2" ]] && { up2=$UP; dw2=$DW; }
-      done < "$bw_file"
-    fi
-
-    log "Multipath aplicado correctamente entre $FIRST_DEV y $SECOND_DEV"
-    log "Pesos actuales → W1=$W1 W2=$W2"
-    log "Ancho de banda leído: ISP1=${up1}kbps↑/${dw1}kbps↓ ISP2=${up2}kbps↑/${dw2}kbps↓"
-
-    # Monitor visual directo en consola
-    echo -e "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo -e "ESTADO DE RUTEO Y PESOS DINÁMICOS"
-    echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    printf "ISP1 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$FIRST_DEV" "$up1" "$dw1" "$W1"
-    printf "ISP2 %-8s | %5skbps↑ / %5skbps↓ | Peso: %-2s\n" "$SECOND_DEV" "$up2" "$dw2" "$W2"
-    echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-
-  else
-    local err
-    err=$(cat /tmp/ip_error.log)
-    log "Error al aplicar multipath → $err"
-    log "No se pudo actualizar la ruta con los pesos (W1=$W1, W2=$W2)"
-  fi
+apply_both_up() {
+  nat_both
+  flush_cache
+  clear_conntrack
+  log "Ambos ISPs activos - Ruteo por reglas de puerto"
+  show_bandwidth_info
 }
 
 force_default() {
@@ -178,22 +164,40 @@ PREV_STATE="INIT-INIT"
 ISP1_FAILS=0; ISP2_FAILS=0
 ISP1_OKS=0; ISP2_OKS=0
 LAST_BW_HASH=""
+BW_ERROR_COUNT=0
 
-log "Balanceador iniciado"
+log "Balanceador iniciado en modo PORT-BASED ROUTING"
 log "   ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
 log "   ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
+log "Solo se permite tráfico con puertos definidos en LB_rules.conf"
+log "Validando formato de bandwidth.conf automáticamente"
 
 # ============================
 # Bucle principal
 # ============================
 while true; do
-  # Monitorear cambios en bandwidth.conf
+  # Monitorear cambios en bandwidth.conf (solo informativo)
   if [[ -f "$CFG_DIR/bandwidth.conf" ]]; then
     CURRENT_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" | awk '{print $1}')
     if [[ "$CURRENT_BW_HASH" != "$LAST_BW_HASH" && -n "$CURRENT_BW_HASH" ]]; then
-      log "[WATCH] Cambio detectado en bandwidth.conf, recalculando pesos..."
-      apply_multipath
-      LAST_BW_HASH="$CURRENT_BW_HASH"
+      log "[WATCH] Cambio detectado en bandwidth.conf, validando formato..."
+      
+      if show_bandwidth_info; then
+        LAST_BW_HASH="$CURRENT_BW_HASH"
+        BW_ERROR_COUNT=0
+        log "[WATCH] Información de ancho de banda actualizada correctamente"
+      else
+        ((BW_ERROR_COUNT++))
+        log "[WATCH] Error de formato en bandwidth.conf (error #$BW_ERROR_COUNT)"
+        log "[WATCH] Manteniendo última configuración válida"
+        
+        if [[ $BW_ERROR_COUNT -ge 3 ]]; then
+          log "[WATCH] ATENCIÓN: Múltiples errores detectados en bandwidth.conf"
+          log "[WATCH] Por favor, verifique el formato: ISP1, 512, 512"
+          BW_ERROR_COUNT=0
+          LAST_BW_HASH="$CURRENT_BW_HASH"  # Evitar spam de logs
+        fi
+      fi
     fi
   fi
 
@@ -234,7 +238,7 @@ while true; do
 
     case "$CURRENT_STATE" in
       UP-UP)
-        apply_multipath
+        apply_both_up
         ;;
       UP-DOWN)
         force_default "$FIRST_GATEWAY" "$FIRST_DEV"
