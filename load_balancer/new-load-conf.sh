@@ -64,38 +64,28 @@ iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s "$SUBRED_I" -j MASQUERADE
 iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s "$SUBRED_I" -j MASQUERADE
 
 # =============================
-# POLÍTICAS DE FIREWALL (MODELO HÍBRIDO)
+# POLÍTICAS DE FIREWALL (MODELO HÍBRIDO CORREGIDO)
 # =============================
-echo "[LB] Configurando modo HÍBRIDO (IP controladas + acceso libre)..."
+echo "[LB] Configurando modo HÍBRIDO (control estricto solo para IPs definidas)..."
+
+# Establecer política por defecto segura
+iptables -P FORWARD DROP
+iptables -F FORWARD
+iptables -t mangle -F PREROUTING
+iptables -t mangle -F FORWARD
 
 # Permitir tráfico establecido y relacionado
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 
-# Permitir ICMP (ping) desde LAN
+# Permitir ICMP desde LAN
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 
-echo "[LB] Política HÍBRIDA: IPs en LB_rules.conf son controladas, el resto tiene acceso libre"
-
-# =============================
-# PARSER DE LB_rules.conf
-# =============================
-RULES_FILE="$CFG_DIR/LB_rules.conf"
-MARK=60
 
 parse_lb_rules() {
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[LB] Parseando LB_rules.conf..."
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  
-  # Limpiar reglas anteriores
-  iptables -t mangle -F PREROUTING || true
-  iptables -t mangle -F FORWARD || true
-  iptables -F FORWARD || true
-  
-  # Re-establecer políticas base
-  iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-  iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
-  
+
   for p in {50..300}; do ip rule del priority "$p" 2>/dev/null || true; done
   : > "$RUN_DIR/controlled_ips"
 
@@ -107,7 +97,7 @@ parse_lb_rules() {
     line="${raw%%#*}"
     line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
-    
+
     # Formato: IP, [PUERTOS], PROTOCOLO, ISP
     if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
@@ -118,56 +108,45 @@ parse_lb_rules() {
       echo "[LB] Línea inválida: $line"
       continue
     fi
-    
+
     PORTS="$(echo "$PORTS_RAW" | tr -d '[:space:]')"
-    
     case "$ISP" in
       ISP1) TABLE=$FIRST_TABLE; DEV=$FIRST_DEV ;;
       ISP2) TABLE=$SECOND_TABLE; DEV=$SECOND_DEV ;;
     esac
-    
-    # Registrar IP como controlada
+
     if [[ -z "${IP_SEEN[$SRC]:-}" ]]; then
       echo "$SRC" >> "$RUN_DIR/controlled_ips"
       IP_SEEN[$SRC]=1
-      
-      # BLOQUEAR todo el tráfico de esta IP primero (se permitirá solo lo definido)
-      iptables -A FORWARD -i "$LAN_DEV" -s "$SRC" -j DROP
     fi
-    
-    # Crear regla de marcado en PREROUTING (tabla mangle)
+
+    # Marcar tráfico permitido
     if [[ "$PROTO" == "all" ]]; then
       iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK_LOCAL"
+      iptables -I FORWARD 2 -i "$LAN_DEV" -s "$SRC" -m mark --mark "$MARK_LOCAL" -j ACCEPT
       echo "[LB] ✓ $SRC → [ALL PORTS] ALL → $ISP ($DEV) [mark=$MARK_LOCAL]"
     else
       iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK_LOCAL"
+      iptables -I FORWARD 2 -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -m mark --mark "$MARK_LOCAL" -j ACCEPT
       echo "[LB] ✓ $SRC → [$PORTS] $PROTO → $ISP ($DEV) [mark=$MARK_LOCAL]"
     fi
-    
-    # PERMITIR este tráfico específico en FORWARD (tabla filter)
-    if [[ "$PROTO" == "all" ]]; then
-      iptables -I FORWARD -i "$LAN_DEV" -s "$SRC" -m mark --mark "$MARK_LOCAL" -j ACCEPT
-    else
-      iptables -I FORWARD -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -m mark --mark "$MARK_LOCAL" -j ACCEPT
-    fi
-    
-    # Crear regla de ruteo basada en marca
+
     ip rule add fwmark "$MARK_LOCAL" table "$TABLE" priority "$MARK_LOCAL"
-    
+
     MARK_LOCAL=$((MARK_LOCAL+1))
     RULE_COUNT=$((RULE_COUNT+1))
-    
   done < "$RULES_FILE"
-  
-  # Logging de tráfico bloqueado SOLO para IPs controladas
+
+  # Bloquear todo lo demás de IPs controladas
   while IFS= read -r controlled_ip; do
     [[ -z "$controlled_ip" ]] && continue
-    iptables -I FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j LOG --log-prefix "[LB-BLOCKED-$controlled_ip] " --log-level 4
+    iptables -A FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j LOG --log-prefix "[LB-BLOCKED-$controlled_ip] " --log-level 4
+    iptables -A FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j DROP
   done < "$RUN_DIR/controlled_ips"
-  
-  # Permitir TODO el tráfico de IPs NO controladas (acceso libre)
+
+  # Permitir libremente IPs no controladas
   iptables -A FORWARD -i "$LAN_DEV" -j ACCEPT
-  
+
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[LB] Total de reglas aplicadas: $RULE_COUNT"
   echo "[LB] IPs controladas: $(sort -u "$RUN_DIR/controlled_ips" | wc -l)"
