@@ -133,9 +133,9 @@ parse_lb_rules() {
 
 parse_lb_rules
 
-# -----------------------------
-# 6) Límite de ancho de banda (HTB + IFB)
-# -----------------------------
+# =============================
+# CONTROL DE ANCHO DE BANDA (IFB)
+# =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
@@ -143,18 +143,28 @@ apply_bandwidth_limits() {
 
   echo "[TC] Aplicando límites de ancho de banda..."
 
-  # Limpieza completa
-  for dev in "$FIRST_DEV" "$SECOND_DEV" ifb0 ifb1; do
-    "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
-    "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
-  done
-  modprobe -r ifb 2>/dev/null || true
-  modprobe ifb numifbs=2 2>/dev/null || true
-  sleep 1
+  "$TC_BIN" qdisc del dev "$FIRST_DEV" root 2>/dev/null || true
+  "$TC_BIN" qdisc del dev "$SECOND_DEV" root 2>/dev/null || true
+  "$TC_BIN" qdisc del dev "$FIRST_DEV" ingress 2>/dev/null || true
+  "$TC_BIN" qdisc del dev "$SECOND_DEV" ingress 2>/dev/null || true
+
+  echo "[TC] Configurando IFB..."
+  if ! lsmod | grep -q "^ifb"; then
+    modprobe ifb numifbs=2 2>/dev/null || true
+    sleep 1
+  fi
   for i in 0 1; do
-    ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb
-    ip link set dev ifb$i up
+    ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb 2>/dev/null || true
   done
+
+  local USE_IFB=0
+  if ip link show ifb0 &>/dev/null && ip link show ifb1 &>/dev/null; then
+    USE_IFB=1
+    ip link set dev ifb0 down 2>/dev/null || true
+    ip link set dev ifb1 down 2>/dev/null || true
+    "$TC_BIN" qdisc del dev ifb0 root 2>/dev/null || true
+    "$TC_BIN" qdisc del dev ifb1 root 2>/dev/null || true
+  fi
 
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
@@ -168,9 +178,9 @@ apply_bandwidth_limits() {
     esac
   done < "$BW_FILE"
 
-  echo "[TC] ISP1 UP=${UP1}Kbit DW=${DW1}Kbit | ISP2 UP=${UP2}Kbit DW=${DW2}Kbit"
+  echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # Subida (root HTB)
+  # SUBIDA
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
@@ -180,21 +190,24 @@ apply_bandwidth_limits() {
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  # Descarga (ingress → IFB)
-  if [[ $DW1 -gt 0 ]]; then
-    "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
-    "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
-    "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
-    "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
+  # DESCARGA
+  if [[ $USE_IFB -eq 1 ]]; then
+    if [[ $DW1 -gt 0 ]]; then
+      ip link set dev ifb0 up
+      "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
+      "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
+      "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
+      "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
+    fi
+    if [[ $DW2 -gt 0 ]]; then
+      ip link set dev ifb1 up
+      "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+      "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
+      "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
+      "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
+    fi
   fi
-  if [[ $DW2 -gt 0 ]]; then
-    "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
-    "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
-    "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
-    "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
-  fi
-
-  echo "[TC] Límites aplicados correctamente."
+  echo "[TC] Configuración aplicada correctamente."
 }
 
 apply_bandwidth_limits
