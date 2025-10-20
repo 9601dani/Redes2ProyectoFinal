@@ -72,16 +72,15 @@ iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] ━━━━━ Cargando LB_rules.conf (modo exclusivo por ISP) ━━━━━"
+  echo "[LB] ━━━━━ Cargando LB_rules.conf ━━━━━"
   iptables -t mangle -F PREROUTING
-  iptables -t nat -F POSTROUTING
   : > "$RUN_DIR/controlled_ips"
 
-  # 🔹 Persistencia de conexión
+  # Restaurar marca para respuestas
   iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED \
     -j CONNMARK --restore-mark
 
-  # 🔹 Limpiar reglas de ruteo antiguas
+  # Eliminar solo reglas fwmark personalizadas (mantener la default multipath)
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -92,7 +91,7 @@ parse_lb_rules() {
     line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
 
-    # Formato: ip, [puertos], proto, ISPx
+    # Formato: IP, [puertos], PROTO, ISPx
     if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
       PORTS_RAW="${BASH_REMATCH[2]}"
@@ -104,32 +103,32 @@ parse_lb_rules() {
     fi
 
     PORTS="$(echo "$PORTS_RAW" | tr -d '[:space:]')"
-    [[ "$ISP" == "ISP1" ]] && { TABLE=$FIRST_TABLE; DEV="$FIRST_DEV"; } 
-    [[ "$ISP" == "ISP2" ]] && { TABLE=$SECOND_TABLE; DEV="$SECOND_DEV"; }
+    [[ "$ISP" == "ISP1" ]] && TABLE=$FIRST_TABLE
+    [[ "$ISP" == "ISP2" ]] && TABLE=$SECOND_TABLE
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # 1️⃣ Marcar tráfico según IP/puertos
+    # Marcar paquetes que coincidan con la IP y puertos
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
 
-    # 2️⃣ Guardar marca en conexión
+    # Guardar marca para persistencia de conexión
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j CONNMARK --save-mark
 
-    # 3️⃣ Regla de ruteo forzada
+    # Regla de ruteo asociada
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
-
-    # 4️⃣ NAT selectivo: sólo el tráfico con esa marca sale por su ISP
-    iptables -t nat -A POSTROUTING -m mark --mark "$MARK" -o "$DEV" -j MASQUERADE
 
     echo "[LB] $SRC → [$PORTS/$PROTO] → $ISP (mark=$MARK)"
     MARK=$((MARK+1))
     COUNT=$((COUNT+1))
   done < "$RULES_FILE"
 
+  # 🔹 Dejar pasar libremente el tráfico no listado
+  iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW -j RETURN
+
   echo "[LB] Total de reglas aplicadas: $COUNT"
-  echo "[LB] Tráfico no listado → multipath/failover global (sin marca)."
+  echo "[LB] Tráfico no listado → multipath/failover global (sin marca, libre)."
 }
 
 parse_lb_rules
