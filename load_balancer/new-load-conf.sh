@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 # ======================================================
-# new-load-conf.sh  (selectivo + NAT persistente + IFB)
+# new-load-conf.sh  (selectivo + NAT persistente + IFB + tráfico libre)
 # ======================================================
 
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
@@ -56,11 +56,13 @@ iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE
 echo "[LB] NAT persistente configurado (subred→ISP)."
 
 # -----------------------------
-# 4) Firewall selectivo + marcas
+# 4) Firewall base y conntrack
 # -----------------------------
 iptables -P FORWARD ACCEPT
 iptables -F FORWARD
 iptables -t mangle -F PREROUTING
+
+# Aceptar tráfico ya establecido
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 
@@ -73,6 +75,9 @@ parse_lb_rules() {
   echo "[LB] ━━━━━ Cargando LB_rules.conf ━━━━━"
   iptables -t mangle -F PREROUTING
   : > "$RUN_DIR/controlled_ips"
+
+  # 🔹 Restaurar marca de conexión (para respuestas TCP)
+  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
 
   # Limpiar reglas fwmark viejas
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
@@ -102,9 +107,13 @@ parse_lb_rules() {
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # Marcar tráfico
+    # 🔸 Marcar paquetes salientes
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
+
+    # 🔸 Guardar la marca para persistencia
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
+      -m multiport --dports "$PORTS" -j CONNMARK --save-mark
 
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
 
@@ -112,6 +121,9 @@ parse_lb_rules() {
     MARK=$((MARK+1))
     COUNT=$((COUNT+1))
   done < "$RULES_FILE"
+
+  # 🔹 Permitir tráfico no listado → multipath/failover global
+  iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW -j RETURN
 
   echo "[LB] Total de reglas aplicadas: $COUNT"
   echo "[LB] Tráfico no listado → multipath/failover global."
