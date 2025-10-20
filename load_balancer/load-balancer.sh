@@ -85,12 +85,8 @@ validate_bandwidth_conf() {
     ((line_num++))
     line="${raw%%#*}"; line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
-    
-    # Validar formato: ISP, UP, DW
     if [[ ! "$line" =~ ^(ISP[12])[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
       log "ERROR en bandwidth.conf línea $line_num: formato inválido"
-      log "   → Línea: '$line'"
-      log "   → Formato esperado: ISP1, 512, 512"
       ((errors++))
     fi
   done < "$bw_file"
@@ -98,20 +94,15 @@ validate_bandwidth_conf() {
   return $errors
 }
 
-# ============================
-# Mostrar información de ancho de banda (solo informativo)
-# ============================
 show_bandwidth_info() {
   local bw_file="$CFG_DIR/bandwidth.conf"
   
-  # Validar formato primero
   if ! validate_bandwidth_conf "$bw_file"; then
-    log "bandwidth.conf contiene errores de formato, usando última configuración válida"
+    log "bandwidth.conf contiene errores de formato"
     return 1
   fi
   
   local up1=0 up2=0 dw1=0 dw2=0
-
   if [[ -f "$bw_file" ]]; then
     while IFS=',' read -r ISP UP DW; do
       ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -123,16 +114,56 @@ show_bandwidth_info() {
     done < "$bw_file"
   fi
 
-  log "📊 Ancho de banda configurado: ISP1=${up1}kbps↑/${dw1}kbps↓ | ISP2=${up2}kbps↑/${dw2}kbps↓"
-  
-  echo "$(date '+%F %T') [LB-MONITOR] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  echo "$(date '+%F %T') [LB-MONITOR] INFORMACIÓN DE ANCHO DE BANDA"
-  echo "$(date '+%F %T') [LB-MONITOR] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  printf "$(date '+%F %T') [LB-MONITOR] ISP1 %-8s | %5skbps↑ / %5skbps↓\n" "$FIRST_DEV" "$up1" "$dw1"
-  printf "$(date '+%F %T') [LB-MONITOR] ISP2 %-8s | %5skbps↑ / %5skbps↓\n" "$SECOND_DEV" "$up2" "$dw2"
-  echo "$(date '+%F %T') [LB-MONITOR] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  
-  return 0
+  log "📊 Ancho de banda: ISP1=${up1}kbps↑/${dw1}kbps↓ | ISP2=${up2}kbps↑/${dw2}kbps↓"
+}
+
+# ============================
+# APLICAR REGLAS DE LB_rules.conf (modo selectivo)
+# ============================
+apply_port_rules() {
+  local rules_file="$CFG_DIR/LB_rules.conf"
+  iptables -t mangle -F PREROUTING
+
+  log "[LB_RULES] Cargando reglas desde $rules_file"
+
+  while IFS= read -r raw; do
+    line="${raw%%#*}"
+    line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [[ -z "$line" ]] && continue
+
+    # Formato: ip, [puertos], proto, ISP
+    IFS=',' read -r ip ports proto isp <<< "$line"
+    ip="$(echo "$ip" | tr -d '[:space:]')"
+    ports="$(echo "$ports" | tr -d '[][:space:]')"
+    proto="$(echo "$proto" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    isp="$(echo "$isp" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+
+    [[ -z "$ip" || -z "$ports" || -z "$proto" || -z "$isp" ]] && continue
+
+    local dev=""
+    case "$isp" in
+      isp1) dev="$FIRST_DEV" ;;
+      isp2) dev="$SECOND_DEV" ;;
+      local|none)
+        log "[LB_RULES] Bloqueando salida total para $ip"
+        iptables -A FORWARD -s "$ip" -j DROP
+        continue
+        ;;
+      *)
+        log "[LB_RULES] ISP desconocido en línea: $line"
+        continue
+        ;;
+    esac
+
+    # Aplica marca solo a esos puertos de esa IP
+    for port in $(echo "$ports" | tr ',' ' '); do
+      mark=$([[ "$isp" == "isp1" ]] && echo 1 || echo 2)
+      iptables -t mangle -A PREROUTING -s "$ip" -p "$proto" --dport "$port" -j MARK --set-mark "$mark"
+      log "[LB_RULES] $ip :$port $proto → $isp ($dev)"
+    done
+  done < "$rules_file"
+
+  log "[LB_RULES] Reglas aplicadas. Tráfico no definido mantiene salida normal."
 }
 
 # ============================
@@ -142,6 +173,7 @@ apply_both_up() {
   nat_both
   flush_cache
   clear_conntrack
+  apply_port_rules
   log "Ambos ISPs activos - Ruteo por reglas de puerto"
   show_bandwidth_info
 }
@@ -152,7 +184,7 @@ force_default() {
   nat_only "$dev"
   flush_cache
   clear_conntrack
-  log "Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
+  log "Failover → Ruta forzada a $dev ($gw)"
 }
 
 # ============================
@@ -164,96 +196,70 @@ PREV_STATE="INIT-INIT"
 ISP1_FAILS=0; ISP2_FAILS=0
 ISP1_OKS=0; ISP2_OKS=0
 LAST_BW_HASH=""
+LAST_LB_HASH=""
 BW_ERROR_COUNT=0
 
-log "Balanceador iniciado en modo PORT-BASED ROUTING"
+log "Balanceador iniciado en modo PORT-BASED ROUTING (Selectivo)"
 log "   ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
 log "   ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
-log "Solo se permite tráfico con puertos definidos en LB_rules.conf"
-log "Validando formato de bandwidth.conf automáticamente"
+log "Solo se aplican reglas personalizadas para IPs definidas en LB_rules.conf"
+
+apply_port_rules
 
 # ============================
 # Bucle principal
 # ============================
 while true; do
-  # Monitorear cambios en bandwidth.conf (solo informativo)
+  # Detectar cambios en bandwidth.conf
   if [[ -f "$CFG_DIR/bandwidth.conf" ]]; then
     CURRENT_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" | awk '{print $1}')
     if [[ "$CURRENT_BW_HASH" != "$LAST_BW_HASH" && -n "$CURRENT_BW_HASH" ]]; then
-      log "[WATCH] Cambio detectado en bandwidth.conf, validando formato..."
-      
-      if show_bandwidth_info; then
-        LAST_BW_HASH="$CURRENT_BW_HASH"
-        BW_ERROR_COUNT=0
-        log "[WATCH] Información de ancho de banda actualizada correctamente"
-      else
-        ((BW_ERROR_COUNT++))
-        log "[WATCH] Error de formato en bandwidth.conf (error #$BW_ERROR_COUNT)"
-        log "[WATCH] Manteniendo última configuración válida"
-        
-        if [[ $BW_ERROR_COUNT -ge 3 ]]; then
-          log "[WATCH] ATENCIÓN: Múltiples errores detectados en bandwidth.conf"
-          log "[WATCH] Por favor, verifique el formato: ISP1, 512, 512"
-          BW_ERROR_COUNT=0
-          LAST_BW_HASH="$CURRENT_BW_HASH"  # Evitar spam de logs
-        fi
-      fi
+      log "[WATCH] Cambio en bandwidth.conf, validando..."
+      show_bandwidth_info
+      LAST_BW_HASH="$CURRENT_BW_HASH"
     fi
   fi
 
-  # ISP1
+  # Detectar cambios en LB_rules.conf
+  if [[ -f "$CFG_DIR/LB_rules.conf" ]]; then
+    CURRENT_LB_HASH=$(md5sum "$CFG_DIR/LB_rules.conf" | awk '{print $1}')
+    if [[ "$CURRENT_LB_HASH" != "$LAST_LB_HASH" && -n "$CURRENT_LB_HASH" ]]; then
+      log "[WATCH] Cambio en LB_rules.conf, aplicando nuevas reglas..."
+      apply_port_rules
+      LAST_LB_HASH="$CURRENT_LB_HASH"
+    fi
+  fi
+
+  # Monitorear estado de enlaces
   if link_up "$FIRST_DEV" && ping_test "$FIRST_DEV"; then
     ((ISP1_OKS++)); ISP1_FAILS=0
-    if [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]]; then
-      ISP1_STATE=UP
-      log "ISP1 RECUPERADO ($ISP1_OKS verificaciones OK)"
-    fi
+    [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]] && { ISP1_STATE=UP; log "ISP1 RECUPERADO"; }
   else
     ((ISP1_FAILS++)); ISP1_OKS=0
-    if [[ "$ISP1_STATE" != "DOWN" && $ISP1_FAILS -ge $FAIL_THRESH ]]; then
-      ISP1_STATE=DOWN
-      log "ISP1 CAÍDO ($ISP1_FAILS fallos consecutivos)"
-    fi
+    [[ "$ISP1_STATE" != "DOWN" && $ISP1_FAILS -ge $FAIL_THRESH ]] && { ISP1_STATE=DOWN; log "ISP1 CAÍDO"; }
   fi
 
-  # ISP2
   if link_up "$SECOND_DEV" && ping_test "$SECOND_DEV"; then
     ((ISP2_OKS++)); ISP2_FAILS=0
-    if [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]]; then
-      ISP2_STATE=UP
-      log "ISP2 RECUPERADO ($ISP2_OKS verificaciones OK)"
-    fi
+    [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]] && { ISP2_STATE=UP; log "ISP2 RECUPERADO"; }
   else
     ((ISP2_FAILS++)); ISP2_OKS=0
-    if [[ "$ISP2_STATE" != "DOWN" && $ISP2_FAILS -ge $FAIL_THRESH ]]; then
-      ISP2_STATE=DOWN
-      log "ISP2 CAÍDO ($ISP2_FAILS fallos consecutivos)"
-    fi
+    [[ "$ISP2_STATE" != "DOWN" && $ISP2_FAILS -ge $FAIL_THRESH ]] && { ISP2_STATE=DOWN; log "ISP2 CAÍDO"; }
   fi
 
   CURRENT_STATE="$ISP1_STATE-$ISP2_STATE"
-
   if [[ "$CURRENT_STATE" != "$PREV_STATE" ]]; then
     log "Cambio de estado: $PREV_STATE → $CURRENT_STATE"
-
     case "$CURRENT_STATE" in
-      UP-UP)
-        apply_both_up
-        ;;
-      UP-DOWN)
-        force_default "$FIRST_GATEWAY" "$FIRST_DEV"
-        ;;
-      DOWN-UP)
-        force_default "$SECOND_GATEWAY" "$SECOND_DEV"
-        ;;
+      UP-UP) apply_both_up ;;
+      UP-DOWN) force_default "$FIRST_GATEWAY" "$FIRST_DEV" ;;
+      DOWN-UP) force_default "$SECOND_GATEWAY" "$SECOND_DEV" ;;
       DOWN-DOWN)
         ip -4 route del default 2>/dev/null || true
-        flush_cache
-        clear_conntrack
+        flush_cache; clear_conntrack
         log "Sin rutas disponibles - Ambos ISPs caídos"
         ;;
     esac
-
     PREV_STATE="$CURRENT_STATE"
   fi
 

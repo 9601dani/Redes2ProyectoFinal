@@ -64,22 +64,17 @@ iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE
 iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE
 
 # =============================
-# POLÍTICAS DE FIREWALL (HÍBRIDO)
+# POLÍTICAS DE FIREWALL (modo selectivo)
 # =============================
-echo "[LB] Configurando modo HÍBRIDO (control estricto solo para IPs definidas)..."
+echo "[LB] Configurando modo SELECTIVO (solo IPs definidas son controladas)..."
 
-iptables -P FORWARD DROP
+iptables -P FORWARD ACCEPT
 iptables -F FORWARD
 iptables -t mangle -F PREROUTING
 iptables -t mangle -F FORWARD
 
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
-
-# =============================
-# ARCHIVOS DE CONFIGURACIÓN
-# =============================
-RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 # =============================
 # FUNCIÓN: Limpiar conntrack
@@ -92,8 +87,10 @@ flush_conntrack() {
 }
 
 # =============================
-# FUNCIÓN: Parsear reglas LB_rules.conf
+# FUNCIÓN: Parsear LB_rules.conf
 # =============================
+RULES_FILE="$CFG_DIR/LB_rules.conf"
+
 parse_lb_rules() {
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[LB] Parseando LB_rules.conf..."
@@ -113,20 +110,26 @@ parse_lb_rules() {
     [[ -z "$line" ]] && continue
 
     # Formato: IP, [PUERTOS], PROTOCOLO, ISP
-    if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
+    if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12]|LOCAL|NONE)[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
       PORTS_RAW="${BASH_REMATCH[2]}"
       PROTO="$(echo "${BASH_REMATCH[3]}" | tr '[:upper:]' '[:lower:]')"
-      ISP="${BASH_REMATCH[4]}"
+      ISP="$(echo "${BASH_REMATCH[4]}" | tr '[:upper:]' '[:lower:]')"
     else
       echo "[LB] Línea inválida: $line"
       continue
     fi
 
     PORTS="$(echo "$PORTS_RAW" | tr -d '[:space:]')"
+
     case "$ISP" in
-      ISP1) TABLE=$FIRST_TABLE; DEV=$FIRST_DEV ;;
-      ISP2) TABLE=$SECOND_TABLE; DEV=$SECOND_DEV ;;
+      isp1) TABLE=$FIRST_TABLE; DEV=$FIRST_DEV ;;
+      isp2) TABLE=$SECOND_TABLE; DEV=$SECOND_DEV ;;
+      local|none)
+        echo "[LB] 🚫 $SRC bloqueado completamente (LOCAL)"
+        iptables -A FORWARD -s "$SRC" -j DROP
+        continue
+        ;;
     esac
 
     if [[ -z "${IP_SEEN[$SRC]:-}" ]]; then
@@ -134,31 +137,20 @@ parse_lb_rules() {
       IP_SEEN[$SRC]=1
     fi
 
-    # Marcar tráfico permitido
+    # Marcar tráfico por puerto
     if [[ "$PROTO" == "all" ]]; then
       iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK_LOCAL"
-      iptables -I FORWARD 2 -i "$LAN_DEV" -s "$SRC" -m mark --mark "$MARK_LOCAL" -j ACCEPT
-      echo "[LB] ✓ $SRC → [ALL PORTS] ALL → $ISP ($DEV) [mark=$MARK_LOCAL]"
+      ip rule add fwmark "$MARK_LOCAL" table "$TABLE" priority "$MARK_LOCAL"
+      echo "[LB] ✓ $SRC → [ALL] → $ISP ($DEV)"
     else
       iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK_LOCAL"
-      iptables -I FORWARD 2 -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -m mark --mark "$MARK_LOCAL" -j ACCEPT
-      echo "[LB] ✓ $SRC → [$PORTS] $PROTO → $ISP ($DEV) [mark=$MARK_LOCAL]"
+      ip rule add fwmark "$MARK_LOCAL" table "$TABLE" priority "$MARK_LOCAL"
+      echo "[LB] ✓ $SRC → [$PORTS] $PROTO → $ISP ($DEV)"
     fi
 
-    ip rule add fwmark "$MARK_LOCAL" table "$TABLE" priority "$MARK_LOCAL"
     MARK_LOCAL=$((MARK_LOCAL+1))
     RULE_COUNT=$((RULE_COUNT+1))
   done < "$RULES_FILE"
-
-  # Bloquear todo lo demás de IPs controladas
-  while IFS= read -r controlled_ip; do
-    [[ -z "$controlled_ip" ]] && continue
-    iptables -A FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j LOG --log-prefix "[LB-BLOCKED-$controlled_ip] " --log-level 4
-    iptables -A FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j DROP
-  done < "$RUN_DIR/controlled_ips"
-
-  # Permitir libremente IPs no controladas
-  iptables -A FORWARD -i "$LAN_DEV" -j ACCEPT
 
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[LB] Total de reglas aplicadas: $RULE_COUNT"
@@ -171,7 +163,7 @@ parse_lb_rules() {
 parse_lb_rules
 
 # =============================
-# CONTROL DE ANCHO DE BANDA (IFB)
+# CONTROL DE ANCHO DE BANDA (HTB + IFB)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
@@ -186,23 +178,13 @@ apply_bandwidth_limits() {
   "$TC_BIN" qdisc del dev "$FIRST_DEV" ingress 2>/dev/null || true
   "$TC_BIN" qdisc del dev "$SECOND_DEV" ingress 2>/dev/null || true
 
+  # Crear IFB
   echo "[TC] Configurando IFB..."
-  if ! lsmod | grep -q "^ifb"; then
-    modprobe ifb numifbs=2 2>/dev/null || true
-    sleep 1
-  fi
+  modprobe ifb numifbs=2 2>/dev/null || true
   for i in 0 1; do
-    ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb 2>/dev/null || true
+    ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb
+    ip link set dev ifb$i up
   done
-
-  local USE_IFB=0
-  if ip link show ifb0 &>/dev/null && ip link show ifb1 &>/dev/null; then
-    USE_IFB=1
-    ip link set dev ifb0 down 2>/dev/null || true
-    ip link set dev ifb1 down 2>/dev/null || true
-    "$TC_BIN" qdisc del dev ifb0 root 2>/dev/null || true
-    "$TC_BIN" qdisc del dev ifb1 root 2>/dev/null || true
-  fi
 
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
@@ -218,6 +200,7 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
+  # Subida (salida)
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
@@ -227,23 +210,21 @@ apply_bandwidth_limits() {
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  if [[ $USE_IFB -eq 1 ]]; then
-    if [[ $DW1 -gt 0 ]]; then
-      ip link set dev ifb0 up
-      "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
-      "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
-      "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
-      "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
-    fi
-    if [[ $DW2 -gt 0 ]]; then
-      ip link set dev ifb1 up
-      "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
-      "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
-      "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
-      "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
-    fi
+  # Descarga (ingress) usando IFB
+  if [[ $DW1 -gt 0 ]]; then
+    "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
+    "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
+    "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
+    "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
   fi
-  echo "[TC] Configuración aplicada correctamente."
+  if [[ $DW2 -gt 0 ]]; then
+    "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+    "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
+    "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
+    "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
+  fi
+
+  echo "[TC] Configuración de IFB aplicada correctamente."
   echo "[TC] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 }
 
