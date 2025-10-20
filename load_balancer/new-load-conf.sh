@@ -76,10 +76,11 @@ parse_lb_rules() {
   iptables -t mangle -F PREROUTING
   : > "$RUN_DIR/controlled_ips"
 
-  # 🔹 Restaurar marca de conexión (para respuestas TCP)
-  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
+  # 🔹 Restaurar marca de conexión (para respuestas TCP/UDP ya establecidas)
+  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED \
+    -j CONNMARK --restore-mark
 
-  # Limpiar reglas fwmark viejas
+  # 🔹 Limpiar reglas fwmark viejas
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -107,14 +108,15 @@ parse_lb_rules() {
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # 🔸 Marcar paquetes salientes
+    # 🔸 Marcar solo los paquetes definidos
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
 
-    # 🔸 Guardar la marca para persistencia
+    # 🔸 Guardar la marca para persistencia NAT
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j CONNMARK --save-mark
 
+    # 🔸 Agregar la regla de ruteo basada en marca
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
 
     echo "[LB] $SRC → [$PORTS/$PROTO] → $ISP (mark=$MARK)"
@@ -122,11 +124,8 @@ parse_lb_rules() {
     COUNT=$((COUNT+1))
   done < "$RULES_FILE"
 
-  # 🔹 Permitir tráfico no listado → multipath/failover global
-  iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW -j RETURN
-
   echo "[LB] Total de reglas aplicadas: $COUNT"
-  echo "[LB] Tráfico no listado → multipath/failover global."
+  echo "[LB] Tráfico no listado → usa multipath/failover global (sin marca)."
 }
 
 parse_lb_rules
