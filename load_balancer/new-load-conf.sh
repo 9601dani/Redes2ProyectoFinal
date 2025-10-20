@@ -44,9 +44,6 @@ ip route replace default via "$SECOND_GATEWAY" dev "$SECOND_DEV" table $SECOND_T
 # -----------------------------
 # 3) NAT persistente por subred
 # -----------------------------
-iptables -t nat -D POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE 2>/dev/null || true
-iptables -t nat -D POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE 2>/dev/null || true
-
 iptables -t nat -C POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE 2>/dev/null || \
 iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE
 
@@ -61,10 +58,8 @@ echo "[LB] NAT persistente configurado (subred→ISP)."
 iptables -P FORWARD ACCEPT
 iptables -F FORWARD
 iptables -t mangle -F PREROUTING
-iptables -t mangle -F OUTPUT
 iptables -t mangle -F POSTROUTING
 
-# Aceptar tráfico ya establecido
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 
@@ -74,16 +69,14 @@ iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] Cargando LB_rules.conf (selectivo)"
+  echo "[LB] Cargando LB_rules.conf"
   iptables -t mangle -F PREROUTING
-  iptables -t mangle -F POSTROUTING
   : > "$RUN_DIR/controlled_ips"
 
-  # Restaurar marcas para respuestas de conexiones activas
+  # Restaurar marca al recibir tráfico de retorno (descarga)
   iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
-  iptables -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
 
-  # Eliminar solo reglas fwmark personalizadas (mantener default multipath)
+  # Eliminar solo reglas personalizadas
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -111,16 +104,14 @@ parse_lb_rules() {
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # Marcar paquetes que coincidan con IP y puertos
-    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
+    # Marcar paquetes salientes según IP y puertos
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
+      -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
 
-    # Guardar marca para persistencia en conntrack
-    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j CONNMARK --save-mark
-
-    # Sincronizar marca en ambos sentidos del flujo
+    # Guardar la marca en conntrack (para asociar respuestas)
     iptables -t mangle -A POSTROUTING -m mark --mark "$MARK" -j CONNMARK --save-mark
 
-    # Regla de ruteo asociada
+    # Regla de ruteo según fwmark
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
 
     echo "[LB] $SRC → [$PORTS/$PROTO] → $ISP (mark=$MARK)"
@@ -128,7 +119,7 @@ parse_lb_rules() {
     COUNT=$((COUNT+1))
   done < "$RULES_FILE"
 
-  # Tráfico no listado: libre por multipath/failover
+  # Tráfico no listado: libre
   iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW -j RETURN
 
   echo "[LB] Total de reglas aplicadas: $COUNT"
@@ -160,15 +151,6 @@ apply_bandwidth_limits() {
     ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb 2>/dev/null || true
   done
 
-  local USE_IFB=0
-  if ip link show ifb0 &>/dev/null && ip link show ifb1 &>/dev/null; then
-    USE_IFB=1
-    ip link set dev ifb0 down 2>/dev/null || true
-    ip link set dev ifb1 down 2>/dev/null || true
-    "$TC_BIN" qdisc del dev ifb0 root 2>/dev/null || true
-    "$TC_BIN" qdisc del dev ifb1 root 2>/dev/null || true
-  fi
-
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -181,34 +163,28 @@ apply_bandwidth_limits() {
     esac
   done < "$BW_FILE"
 
-  echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
+  echo "[TC] ISP1 UP=${UP1}Kbit DW=${DW1}Kbit | ISP2 UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # Subida
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
-    "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
+    "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit"
   fi
   if [[ $UP2 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
-    "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
+    "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit"
   fi
 
-  # Descarga
-  if [[ $USE_IFB -eq 1 ]]; then
-    if [[ $DW1 -gt 0 ]]; then
-      ip link set dev ifb0 up
-      "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
-      "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
-      "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
-      "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
-    fi
-    if [[ $DW2 -gt 0 ]]; then
-      ip link set dev ifb1 up
-      "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
-      "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
-      "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
-      "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
-    fi
+  if [[ $DW1 -gt 0 ]]; then
+    "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
+    "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
+    "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
+    "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit"
+  fi
+  if [[ $DW2 -gt 0 ]]; then
+    "$TC_BIN" qdisc add dev "$SECOND_DEV" handle ffff: ingress
+    "$TC_BIN" filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb1
+    "$TC_BIN" qdisc add dev ifb1 root handle 1: htb default 10
+    "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit"
   fi
 
   echo "[TC] Configuración aplicada correctamente."
