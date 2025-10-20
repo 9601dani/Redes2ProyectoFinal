@@ -132,10 +132,10 @@ parse_lb_rules() {
       IP_SEEN[$SRC]=1
       
       # BLOQUEAR todo el tráfico de esta IP primero (se permitirá solo lo definido)
-      iptables -t mangle -A FORWARD -i "$LAN_DEV" -s "$SRC" -j DROP
+      iptables -A FORWARD -i "$LAN_DEV" -s "$SRC" -j DROP
     fi
     
-    # Crear regla de marcado en PREROUTING
+    # Crear regla de marcado en PREROUTING (tabla mangle)
     if [[ "$PROTO" == "all" ]]; then
       iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK_LOCAL"
       echo "[LB] ✓ $SRC → [ALL PORTS] ALL → $ISP ($DEV) [mark=$MARK_LOCAL]"
@@ -144,11 +144,11 @@ parse_lb_rules() {
       echo "[LB] ✓ $SRC → [$PORTS] $PROTO → $ISP ($DEV) [mark=$MARK_LOCAL]"
     fi
     
-    # PERMITIR este tráfico específico en FORWARD (antes del DROP)
+    # PERMITIR este tráfico específico en FORWARD (tabla filter)
     if [[ "$PROTO" == "all" ]]; then
-      iptables -t mangle -I FORWARD -i "$LAN_DEV" -s "$SRC" -m mark --mark "$MARK_LOCAL" -j ACCEPT
+      iptables -I FORWARD -i "$LAN_DEV" -s "$SRC" -m mark --mark "$MARK_LOCAL" -j ACCEPT
     else
-      iptables -t mangle -I FORWARD -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -m mark --mark "$MARK_LOCAL" -j ACCEPT
+      iptables -I FORWARD -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -m mark --mark "$MARK_LOCAL" -j ACCEPT
     fi
     
     # Crear regla de ruteo basada en marca
@@ -162,7 +162,7 @@ parse_lb_rules() {
   # Logging de tráfico bloqueado SOLO para IPs controladas
   while IFS= read -r controlled_ip; do
     [[ -z "$controlled_ip" ]] && continue
-    iptables -t mangle -I FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j LOG --log-prefix "[LB-BLOCKED-$controlled_ip] " --log-level 4
+    iptables -I FORWARD -i "$LAN_DEV" -s "$controlled_ip" -j LOG --log-prefix "[LB-BLOCKED-$controlled_ip] " --log-level 4
   done < "$RUN_DIR/controlled_ips"
   
   # Permitir TODO el tráfico de IPs NO controladas (acceso libre)
