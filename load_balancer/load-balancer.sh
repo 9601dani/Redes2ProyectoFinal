@@ -1,6 +1,10 @@
 #!/bin/bash
 set -uo pipefail
 
+# ======================================================
+# load-balancer.sh — Monitoreo + Failover + Multipath
+# ======================================================
+
 LOG_FILE="/home/debian/Redes2ProyectoFinal/load_balancer/load-balancer.log"
 : > "$LOG_FILE"
 exec > >(stdbuf -oL -eL tee -a "$LOG_FILE") 2>&1
@@ -15,7 +19,7 @@ RECOVER_THRESH=2
 TEST_IPS=("8.8.8.8" "1.1.1.1")
 LOG_TAG="load-balancer"
 
-log() { 
+log() {
   echo "$(date '+%F %T') [LB-MONITOR] $*"
   logger -t "$LOG_TAG" "$*"
 }
@@ -43,6 +47,9 @@ get_gw_for_dev() {
   fi
 }
 
+# ======================================================
+# NAT controlado por estado
+# ======================================================
 nat_only() {
   local dev="$1"
   iptables -t nat -F POSTROUTING
@@ -58,6 +65,9 @@ nat_both() {
   done
 }
 
+# ======================================================
+# Ping test sin alterar tabla principal
+# ======================================================
 ping_test() {
   local dev="$1"
   local gw; gw="$(get_gw_for_dev "$dev")"
@@ -66,83 +76,50 @@ ping_test() {
   ip route flush table $PING_TABLE 2>/dev/null || true
   ip route add "$gw" dev "$dev" scope link table $PING_TABLE 2>/dev/null || true
 
+  # Prueba de conexión al gateway
   if ! ping -I "$dev" -c1 -W1 "$gw" >/dev/null 2>&1; then
     return 1
   fi
 
+  # Prueba externa
   for ipt in "${TEST_IPS[@]}"; do
     ip route add "$ipt" via "$gw" dev "$dev" table $PING_TABLE 2>/dev/null || true
     ping -I "$dev" -c1 -W1 "$ipt" >/dev/null 2>&1 && return 0
   done
-
   return 1
 }
 
-validate_bandwidth_conf() {
-  local bw_file="$1"
-  local line_num=0
-  local errors=0
-  
-  while IFS= read -r raw; do
-    ((line_num++))
-    line="${raw%%#*}"
-    line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-    [[ -z "$line" ]] && continue
-    
-    if [[ ! "$line" =~ ^(ISP[12])[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
-      log "ERROR en bandwidth.conf línea $line_num: formato inválido"
-      log "   → Línea: '$line'"
-      log "   → Formato esperado: ISP1, 512, 512"
-      ((errors++))
-    fi
-  done < "$bw_file"
-  
-  return $errors
-}
+# ======================================================
+# Estado inicial
+# ======================================================
+ISP1_STATE=INIT
+ISP2_STATE=INIT
+PREV_STATE="INIT-INIT"
+ISP1_FAILS=0; ISP2_FAILS=0
+ISP1_OKS=0; ISP2_OKS=0
 
-show_bandwidth_info() {
-  local bw_file="$CFG_DIR/bandwidth.conf"
-  
-  if ! validate_bandwidth_conf "$bw_file"; then
-    log "bandwidth.conf contiene errores de formato"
-    return 1
-  fi
-  
-  local up1=0 up2=0 dw1=0 dw2=0
-  if [[ -f "$bw_file" ]]; then
-    while IFS=',' read -r ISP UP DW; do
-      ISP="$(echo "$ISP" | tr -d '[:space:]')"
-      UP="$(echo "$UP" | tr -d '[:space:]')"
-      DW="$(echo "$DW" | tr -d '[:space:]')"
-      [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
-      [[ "$ISP" == "ISP1" ]] && { up1=$UP; dw1=$DW; }
-      [[ "$ISP" == "ISP2" ]] && { up2=$UP; dw2=$DW; }
-    done < "$bw_file"
-  fi
+log "Balanceador iniciado (modo PORT-BASED ROUTING activo)"
+log "ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
+log "ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
+log "Tráfico definido en LB_rules.conf usa tablas dedicadas."
+log "Tráfico no listado: multipath/failover automático."
 
-  log "Ancho de banda: ISP1=${up1}kbps↑/${dw1}kbps↓ | ISP2=${up2}kbps↑/${dw2}kbps↓"
-}
-
+# ======================================================
+# Acciones de estado
+# ======================================================
 apply_both_up() {
   nat_both
   flush_cache
   clear_conntrack
-  log "Ambos ISPs activos - Reglas LB en operación"
-  show_bandwidth_info
-
-  if ip rule show | grep -q 'fwmark'; then
-    log "Reglas fwmark activas (ruteo selectivo funcionando)"
-  else
-    log "No hay reglas fwmark, ejecuta ./new-load-conf.sh"
-  fi
+  log "Ambos ISPs activos - Reglas selectivas operando."
 
   if ! ip route show | grep -q '^default'; then
     ip route replace default scope global \
       nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight 5 \
       nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
-    log "Ruta default multipath restaurada (para tráfico no listado)"
+    log "Ruta multipath global reinstalada."
   else
-    log "Ruta multipath existente, sin cambios"
+    log "Ruta multipath existente - sin cambios."
   fi
 }
 
@@ -152,33 +129,14 @@ force_default() {
   nat_only "$dev"
   flush_cache
   clear_conntrack
-  log "Failover → Ruta forzada a $dev ($gw) y NAT actualizado"
+  log "Failover → Ruta forzada a $dev ($gw)"
 }
 
-ISP1_STATE=INIT
-ISP2_STATE=INIT
-PREV_STATE="INIT-INIT"
-ISP1_FAILS=0; ISP2_FAILS=0
-ISP1_OKS=0; ISP2_OKS=0
-LAST_BW_HASH=""
-BW_ERROR_COUNT=0
-
-log "Balanceador iniciado en modo PORT-BASED ROUTING"
-log "ISP1: $FIRST_DEV ($FIRST_GATEWAY)"
-log "ISP2: $SECOND_DEV ($SECOND_GATEWAY)"
-log "Solo tráfico definido en LB_rules.conf usa ruteo forzado"
-log "Tráfico no listado → multipath/failover automático"
-
+# ======================================================
+# Bucle principal
+# ======================================================
 while true; do
-  if [[ -f "$CFG_DIR/bandwidth.conf" ]]; then
-    CURRENT_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" | awk '{print $1}')
-    if [[ "$CURRENT_BW_HASH" != "$LAST_BW_HASH" && -n "$CURRENT_BW_HASH" ]]; then
-      log "[WATCH] Cambio detectado en bandwidth.conf"
-      show_bandwidth_info
-      LAST_BW_HASH="$CURRENT_BW_HASH"
-    fi
-  fi
-
+  # ISP1
   if link_up "$FIRST_DEV" && ping_test "$FIRST_DEV"; then
     ((ISP1_OKS++)); ISP1_FAILS=0
     if [[ "$ISP1_STATE" != "UP" && $ISP1_OKS -ge $RECOVER_THRESH ]]; then
@@ -193,6 +151,7 @@ while true; do
     fi
   fi
 
+  # ISP2
   if link_up "$SECOND_DEV" && ping_test "$SECOND_DEV"; then
     ((ISP2_OKS++)); ISP2_FAILS=0
     if [[ "$ISP2_STATE" != "UP" && $ISP2_OKS -ge $RECOVER_THRESH ]]; then
@@ -207,10 +166,10 @@ while true; do
     fi
   fi
 
+  # Evaluar cambios de estado
   CURRENT_STATE="$ISP1_STATE-$ISP2_STATE"
   if [[ "$CURRENT_STATE" != "$PREV_STATE" ]]; then
     log "Cambio de estado: $PREV_STATE → $CURRENT_STATE"
-
     case "$CURRENT_STATE" in
       UP-UP)
         apply_both_up ;;
@@ -222,9 +181,8 @@ while true; do
         ip -4 route del default 2>/dev/null || true
         flush_cache
         clear_conntrack
-        log "Sin rutas disponibles - Ambos ISPs caídos" ;;
+        log "Sin rutas disponibles - ambos ISPs caídos." ;;
     esac
-
     PREV_STATE="$CURRENT_STATE"
   fi
 
