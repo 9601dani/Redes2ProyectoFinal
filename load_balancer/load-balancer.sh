@@ -144,6 +144,14 @@ apply_both_up() {
   clear_conntrack
   log "Ambos ISPs activos - Ruteo por reglas de puerto"
   show_bandwidth_info
+
+  # Reinstalar ruta multipath global si no existe
+  if ! ip route show | grep -q '^default'; then
+    ip route replace default scope global \
+      nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight 5 \
+      nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
+    log "🛠️ Ruta default multipath reinstalada (failover activo)"
+  fi
 }
 
 force_default() {
