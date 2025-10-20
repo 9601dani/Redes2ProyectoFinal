@@ -61,6 +61,8 @@ echo "[LB] NAT persistente configurado (subred→ISP)."
 iptables -P FORWARD ACCEPT
 iptables -F FORWARD
 iptables -t mangle -F PREROUTING
+iptables -t mangle -F OUTPUT
+iptables -t mangle -F POSTROUTING
 
 # Aceptar tráfico ya establecido
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
@@ -72,15 +74,16 @@ iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] ━━━━━ Cargando LB_rules.conf ━━━━━"
+  echo "[LB] Cargando LB_rules.conf (selectivo)"
   iptables -t mangle -F PREROUTING
+  iptables -t mangle -F POSTROUTING
   : > "$RUN_DIR/controlled_ips"
 
-  # Restaurar marca para respuestas
-  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED \
-    -j CONNMARK --restore-mark
+  # Restaurar marcas para respuestas de conexiones activas
+  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
+  iptables -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
 
-  # Eliminar solo reglas fwmark personalizadas (mantener la default multipath)
+  # Eliminar solo reglas fwmark personalizadas (mantener default multipath)
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -108,13 +111,14 @@ parse_lb_rules() {
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # Marcar paquetes que coincidan con la IP y puertos
-    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
-      -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
+    # Marcar paquetes que coincidan con IP y puertos
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
 
-    # Guardar marca para persistencia de conexión
-    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
-      -m multiport --dports "$PORTS" -j CONNMARK --save-mark
+    # Guardar marca para persistencia en conntrack
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" -m multiport --dports "$PORTS" -j CONNMARK --save-mark
+
+    # Sincronizar marca en ambos sentidos del flujo
+    iptables -t mangle -A POSTROUTING -m mark --mark "$MARK" -j CONNMARK --save-mark
 
     # Regla de ruteo asociada
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
@@ -124,18 +128,18 @@ parse_lb_rules() {
     COUNT=$((COUNT+1))
   done < "$RULES_FILE"
 
-  # 🔹 Dejar pasar libremente el tráfico no listado
+  # Tráfico no listado: libre por multipath/failover
   iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW -j RETURN
 
   echo "[LB] Total de reglas aplicadas: $COUNT"
-  echo "[LB] Tráfico no listado → multipath/failover global (sin marca, libre)."
+  echo "[LB] Tráfico no listado → multipath/failover global."
 }
 
 parse_lb_rules
 
-# =============================
-# CONTROL DE ANCHO DE BANDA (IFB)
-# =============================
+# -----------------------------
+# 6) Límite de ancho de banda (HTB + IFB)
+# -----------------------------
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
@@ -148,7 +152,6 @@ apply_bandwidth_limits() {
   "$TC_BIN" qdisc del dev "$FIRST_DEV" ingress 2>/dev/null || true
   "$TC_BIN" qdisc del dev "$SECOND_DEV" ingress 2>/dev/null || true
 
-  echo "[TC] Configurando IFB..."
   if ! lsmod | grep -q "^ifb"; then
     modprobe ifb numifbs=2 2>/dev/null || true
     sleep 1
@@ -180,7 +183,7 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # SUBIDA
+  # Subida
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
@@ -190,7 +193,7 @@ apply_bandwidth_limits() {
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  # DESCARGA
+  # Descarga
   if [[ $USE_IFB -eq 1 ]]; then
     if [[ $DW1 -gt 0 ]]; then
       ip link set dev ifb0 up
@@ -207,6 +210,7 @@ apply_bandwidth_limits() {
       "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
     fi
   fi
+
   echo "[TC] Configuración aplicada correctamente."
 }
 
