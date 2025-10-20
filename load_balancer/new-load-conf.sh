@@ -1,10 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-
 # ======================================================
-# new-load-conf.sh  (policy routing selectivo + IFB)
-# - SOLO el tráfico listado en LB_rules.conf se fuerza a ISP1/ISP2
-# - Todo lo NO listado usa la default/multipath que maneja load-balancer.sh
+# new-load-conf.sh  (selectivo + NAT persistente + IFB)
 # ======================================================
 
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,18 +18,19 @@ mkdir -p "$RUN_DIR"
 # -----------------------------
 # 1) Interfaces y sysctl
 # -----------------------------
+for IFACE in "$FIRST_DEV" "$SECOND_DEV" "$LAN_DEV"; do
+  ip link set "$IFACE" up 2>/dev/null || true
+done
+
 ip addr show dev "$FIRST_DEV"  | grep -q "$FIRST_IP"  || ip addr add "$FIRST_IP"  dev "$FIRST_DEV"
 ip addr show dev "$SECOND_DEV" | grep -q "$SECOND_IP" || ip addr add "$SECOND_IP" dev "$SECOND_DEV"
 ip addr show dev "$LAN_DEV"    | grep -q "$LAN_IP"    || ip addr add "$LAN_IP"    dev "$LAN_DEV"
-ip link set "$FIRST_DEV" up
-ip link set "$SECOND_DEV" up
-ip link set "$LAN_DEV"   up
 
 sysctl -w net.ipv4.ip_forward=1 >/dev/null
 for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > "$f"; done
 
 # -----------------------------
-# 2) Tablas de ruteo dedicadas (para tráfico MARCADO)
+# 2) Tablas de ruteo
 # -----------------------------
 FIRST_TABLE=1 ; SECOND_TABLE=2
 grep -q -E "^[[:space:]]*$FIRST_TABLE[[:space:]]+ISP1"  /etc/iproute2/rt_tables || echo "$FIRST_TABLE ISP1"  >> /etc/iproute2/rt_tables
@@ -43,19 +41,22 @@ ip route flush table $SECOND_TABLE || true
 ip route replace default via "$FIRST_GATEWAY"  dev "$FIRST_DEV"  table $FIRST_TABLE
 ip route replace default via "$SECOND_GATEWAY" dev "$SECOND_DEV" table $SECOND_TABLE
 
-# IMPORTANTE:
-# NO tocar la tabla 'main' ni su orden de búsqueda.
-# El load-balancer.sh mantiene la default/multipath para tráfico NO marcado.
+# -----------------------------
+# 3) NAT persistente por subred
+# -----------------------------
+iptables -t nat -D POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE 2>/dev/null || true
+iptables -t nat -D POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE 2>/dev/null || true
 
-# -----------------------------
-# 3) NAT por subred (ajusta si tus rangos cambian)
-# -----------------------------
-iptables -t nat -F POSTROUTING || true
+iptables -t nat -C POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE 2>/dev/null || \
 iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE
+
+iptables -t nat -C POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE 2>/dev/null || \
 iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE
 
+echo "[LB] NAT persistente configurado (subred→ISP)."
+
 # -----------------------------
-# 4) Política base de firewall
+# 4) Firewall selectivo + marcas
 # -----------------------------
 iptables -P FORWARD ACCEPT
 iptables -F FORWARD
@@ -64,22 +65,16 @@ iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 
 # -----------------------------
-# 5) Cargar reglas de LB_rules.conf
-#    Formato: IP, [puertos], PROTO, ISP1|ISP2|LOCAL
-#    Ej: 192.168.10.2, [80,443], TCP, ISP1
-#        192.168.20.2, [53,123], UDP, ISP2
-#        192.168.10.3, [0], ALL, LOCAL   (bloqueo total)
-#    Nota: [0] se interpreta como "todos los puertos" (comodín)
+# 5) Cargar reglas LB_rules.conf
 # -----------------------------
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] Cargando LB_rules.conf..."
+  echo "[LB] ━━━━━ Cargando LB_rules.conf ━━━━━"
   iptables -t mangle -F PREROUTING
-  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
   : > "$RUN_DIR/controlled_ips"
 
-  # Eliminar reglas fwmark previas entre prioridades 60–300
+  # Limpiar reglas fwmark viejas
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -90,6 +85,7 @@ parse_lb_rules() {
     line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
 
+    # Formato: ip, [puertos], proto, ISPx
     if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
       PORTS_RAW="${BASH_REMATCH[2]}"
@@ -106,11 +102,9 @@ parse_lb_rules() {
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # Marcar solo el tráfico definido
+    # Marcar tráfico
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
-    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
-      -m multiport --dports "$PORTS" -j CONNMARK --save-mark
 
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
 
@@ -120,42 +114,33 @@ parse_lb_rules() {
   done < "$RULES_FILE"
 
   echo "[LB] Total de reglas aplicadas: $COUNT"
-
-  # 🔹 REGLA DE SEGURIDAD FINAL:
-  # Tráfico no listado → no se marca (queda sin fwmark)
-  # y el kernel usa la ruta multipath global.
-  iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW \
-    -j RETURN
-
-  echo "[LB] Tráfico no listado → multipath/failover global (sin marca)."
+  echo "[LB] Tráfico no listado → multipath/failover global."
 }
 
 parse_lb_rules
 
-# 🆕 Regla base global para tráfico no listado
-ip rule del priority 32765 2>/dev/null || true
-ip rule add from all fwmark 0 priority 32765 lookup main
-echo "[LB] Regla global agregada: tráfico NO listado usa multipath/failover (tabla main)"
-
 # -----------------------------
-# 6) Límite de ancho de banda (HTB + IFB por ISP)
+# 6) Límite de ancho de banda (HTB + IFB)
 # -----------------------------
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
   local TC_BIN="$(command -v tc || echo /usr/sbin/tc)"
   [[ ! -x "$TC_BIN" ]] && { echo "[TC] tc no encontrado"; return; }
 
-  echo "[TC] Aplicando HTB + IFB (por ISP)"
+  echo "[TC] Aplicando límites de ancho de banda..."
 
-  # Limpieza
+  # Limpieza completa
   for dev in "$FIRST_DEV" "$SECOND_DEV" ifb0 ifb1; do
     "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
     "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
   done
   modprobe -r ifb 2>/dev/null || true
   modprobe ifb numifbs=2 2>/dev/null || true
-  ip link set ifb0 up 2>/dev/null || true
-  ip link set ifb1 up 2>/dev/null || true
+  sleep 1
+  for i in 0 1; do
+    ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb
+    ip link set dev ifb$i up
+  done
 
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
@@ -163,23 +148,27 @@ apply_bandwidth_limits() {
     UP="$(echo "$UP" | tr -d '[:space:]')"
     DW="$(echo "$DW" | tr -d '[:space:]')"
     [[ -z "$ISP" || "$ISP" =~ ^# ]] && continue
-    [[ "$ISP" == "ISP1" ]] && { UP1=$UP; DW1=$DW; }
-    [[ "$ISP" == "ISP2" ]] && { UP2=$UP; DW2=$DW; }
+    case "$ISP" in
+      ISP1) UP1=$UP; DW1=$DW ;;
+      ISP2) UP2=$UP; DW2=$DW ;;
+    esac
   done < "$BW_FILE"
 
-  # Subida por ISP
+  echo "[TC] ISP1 UP=${UP1}Kbit DW=${DW1}Kbit | ISP2 UP=${UP2}Kbit DW=${DW2}Kbit"
+
+  # Subida (root HTB)
   if [[ $UP1 -gt 0 ]]; then
-    "$TC_BIN" qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10
-    "$TC_BIN" class add dev "$FIRST_DEV"  parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
+    "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
+    "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
   fi
   if [[ $UP2 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  # Descarga por ISP (ingress → IFB)
+  # Descarga (ingress → IFB)
   if [[ $DW1 -gt 0 ]]; then
-    "$TC_BIN" qdisc add dev "$FIRST_DEV"  handle ffff: ingress
+    "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
     "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
     "$TC_BIN" qdisc add dev ifb0 root handle 1: htb default 10
     "$TC_BIN" class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
@@ -191,13 +180,13 @@ apply_bandwidth_limits() {
     "$TC_BIN" class add dev ifb1 parent 1: classid 1:10 htb rate "${DW2}Kbit" ceil "${DW2}Kbit"
   fi
 
-  echo "[TC] BW aplicado: ISP1 ${UP1}/${DW1} Kbit | ISP2 ${UP2}/${DW2} Kbit"
+  echo "[TC] Límites aplicados correctamente."
 }
 
 apply_bandwidth_limits
 
 # -----------------------------
-# 7) Watchers (recarga al vuelo)
+# 7) Watchers dinámicos
 # -----------------------------
 echo "[WATCH] Observando cambios en bandwidth.conf y LB_rules.conf..."
 LAST_BW_HASH=""; LAST_RULES_HASH=""
