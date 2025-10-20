@@ -111,19 +111,28 @@ show_bandwidth_info() {
   log "📊 Bandwidth: ISP1=${up1}kbps↑/${dw1}kbps↓ | ISP2=${up2}kbps↑/${dw2}kbps↓"
 }
 
+# ============================
+# Restaurar multipath cuando ambos ISPs están activos
+# ============================
 apply_both_up() {
   nat_both
+
+  # 🔧 restaura SIEMPRE la ruta multipath global para tráfico local y no listado
+  ip -4 route replace default scope global \
+    nexthop via "$FIRST_GATEWAY" dev "$FIRST_DEV" weight 5 \
+    nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
+
   flush_cache
   clear_conntrack
-  log "Ambos ISPs activos - Reglas de puerto activas"
+  log "Ambos ISPs activos - Ruta default multipath restaurada"
   show_bandwidth_info
 
-  # 🔹 Reasegurar NAT por subred
+  # 🔹 Reasegurar NAT por subred (no estorba con la global)
   iptables -t nat -C POSTROUTING -o "$FIRST_DEV" -s 192.168.10.0/24 -j MASQUERADE 2>/dev/null || \
   iptables -t nat -A POSTROUTING -o "$FIRST_DEV" -s 192.168.10.0/24 -j MASQUERADE
   iptables -t nat -C POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE 2>/dev/null || \
   iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE
-  log "Reasegurado NAT por subred en ambos ISPs."
+  log "NAT por subred y global asegurado en ambos ISPs."
 }
 
 force_default() {
