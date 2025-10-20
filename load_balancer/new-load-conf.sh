@@ -68,7 +68,7 @@ iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s "$SUBRED_I" -j MASQUERADE
 # =============================
 echo "[LB] Configurando modo HÍBRIDO (control estricto solo para IPs definidas)..."
 
-# Establecer política por defecto segura
+# Política por defecto: DROP
 iptables -P FORWARD DROP
 iptables -F FORWARD
 iptables -t mangle -F PREROUTING
@@ -76,11 +76,17 @@ iptables -t mangle -F FORWARD
 
 # Permitir tráfico establecido y relacionado
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-
 # Permitir ICMP desde LAN
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 
+# =============================
+# ARCHIVO DE REGLAS
+# =============================
+RULES_FILE="$CFG_DIR/LB_rules.conf"
 
+# =============================
+# FUNCIÓN PRINCIPAL DE PARSEO
+# =============================
 parse_lb_rules() {
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[LB] Parseando LB_rules.conf..."
@@ -154,6 +160,7 @@ parse_lb_rules() {
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 }
 
+# Ejecutar parser inicial
 parse_lb_rules
 
 # =============================
@@ -238,13 +245,12 @@ apply_bandwidth_limits() {
 apply_bandwidth_limits
 
 # =============================
-# WATCHERS (bandwidth.conf + LB_rules.conf)
+# WATCHERS
 # =============================
 echo "[WATCH] Monitoreando cambios en archivos de configuración..."
 LAST_BW_HASH=""; LAST_RULES_HASH=""
 
 while true; do
-  # bandwidth.conf watcher
   CUR_BW_HASH=$(md5sum "$CFG_DIR/bandwidth.conf" 2>/dev/null | awk '{print $1}')
   if [[ "$CUR_BW_HASH" != "$LAST_BW_HASH" && -n "$CUR_BW_HASH" ]]; then
     echo "[WATCH] Cambio detectado en bandwidth.conf - Reaplicando límites..."
@@ -252,7 +258,6 @@ while true; do
     LAST_BW_HASH="$CUR_BW_HASH"
   fi
 
-  # LB_rules.conf watcher
   CUR_RULES_HASH=$(md5sum "$CFG_DIR/LB_rules.conf" 2>/dev/null | awk '{print $1}')
   if [[ "$CUR_RULES_HASH" != "$LAST_RULES_HASH" && -n "$CUR_RULES_HASH" ]]; then
     echo "[WATCH] Cambio detectado en LB_rules.conf - Recargando reglas..."
