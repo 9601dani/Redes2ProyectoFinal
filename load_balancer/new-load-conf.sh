@@ -48,7 +48,7 @@ ip route replace default scope global \
   nexthop via "$SECOND_GATEWAY" dev "$SECOND_DEV" weight 5
 
 # =============================
-# LIMPIEZA INICIAL DE REGLAS
+# LIMPIEZA INICIAL DE IPTABLES
 # =============================
 echo "[LB] Limpiando reglas anteriores..."
 iptables -t nat -F POSTROUTING || true
@@ -64,7 +64,7 @@ iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE
 iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE
 
 # =============================
-# POLÍTICAS DE FIREWALL (modo selectivo)
+# FIREWALL SELECTIVO
 # =============================
 echo "[LB] Configurando modo SELECTIVO (solo IPs definidas son controladas)..."
 
@@ -109,7 +109,6 @@ parse_lb_rules() {
     line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
 
-    # Formato: IP, [PUERTOS], PROTOCOLO, ISP
     if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12]|LOCAL|NONE)[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
       PORTS_RAW="${BASH_REMATCH[2]}"
@@ -137,7 +136,6 @@ parse_lb_rules() {
       IP_SEEN[$SRC]=1
     fi
 
-    # Marcar tráfico por puerto
     if [[ "$PROTO" == "all" ]]; then
       iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK_LOCAL"
       ip rule add fwmark "$MARK_LOCAL" table "$TABLE" priority "$MARK_LOCAL"
@@ -159,11 +157,10 @@ parse_lb_rules() {
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 }
 
-# Ejecutar parser inicial
 parse_lb_rules
 
 # =============================
-# CONTROL DE ANCHO DE BANDA (HTB + IFB)
+# CONTROL DE ANCHO DE BANDA (HTB + IFB CON LIMPIEZA)
 # =============================
 apply_bandwidth_limits() {
   local BW_FILE="$CFG_DIR/bandwidth.conf"
@@ -173,14 +170,20 @@ apply_bandwidth_limits() {
   echo "[TC] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[TC] Aplicando límites de ancho de banda..."
 
-  "$TC_BIN" qdisc del dev "$FIRST_DEV" root 2>/dev/null || true
-  "$TC_BIN" qdisc del dev "$SECOND_DEV" root 2>/dev/null || true
-  "$TC_BIN" qdisc del dev "$FIRST_DEV" ingress 2>/dev/null || true
-  "$TC_BIN" qdisc del dev "$SECOND_DEV" ingress 2>/dev/null || true
-
-  # Crear IFB
-  echo "[TC] Configurando IFB..."
+  # Limpieza total previa (previene 'Exclusivity flag on')
+  for dev in "$FIRST_DEV" "$SECOND_DEV" ifb0 ifb1; do
+    "$TC_BIN" qdisc del dev "$dev" root 2>/dev/null || true
+    "$TC_BIN" qdisc del dev "$dev" ingress 2>/dev/null || true
+  done
+  for dev in ifb0 ifb1; do
+    ip link set "$dev" down 2>/dev/null || true
+    ip link delete "$dev" type ifb 2>/dev/null || true
+  done
+  modprobe -r ifb 2>/dev/null || true
   modprobe ifb numifbs=2 2>/dev/null || true
+  sleep 1
+
+  # Crear IFB nuevas
   for i in 0 1; do
     ip link show ifb$i &>/dev/null || ip link add ifb$i type ifb
     ip link set dev ifb$i up
@@ -200,7 +203,7 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # Subida (salida)
+  # Subida
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
@@ -210,7 +213,7 @@ apply_bandwidth_limits() {
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  # Descarga (ingress) usando IFB
+  # Descarga con IFB
   if [[ $DW1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" handle ffff: ingress
     "$TC_BIN" filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 action mirred egress redirect dev ifb0
