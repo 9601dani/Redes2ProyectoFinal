@@ -58,40 +58,48 @@ iptables -F FORWARD || true
 for p in {50..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
 # =============================
-# NAT PARA AMBOS ISP
+# NAT POR SUBRED (evita fugas)
 # =============================
-iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s "$SUBRED_I" -j MASQUERADE
-iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s "$SUBRED_I" -j MASQUERADE
+iptables -t nat -A POSTROUTING -o "$FIRST_DEV"  -s 192.168.10.0/24 -j MASQUERADE
+iptables -t nat -A POSTROUTING -o "$SECOND_DEV" -s 192.168.20.0/24 -j MASQUERADE
 
 # =============================
-# POLÍTICAS DE FIREWALL (MODELO HÍBRIDO CORREGIDO)
+# POLÍTICAS DE FIREWALL (HÍBRIDO)
 # =============================
 echo "[LB] Configurando modo HÍBRIDO (control estricto solo para IPs definidas)..."
 
-# Política por defecto: DROP
 iptables -P FORWARD DROP
 iptables -F FORWARD
 iptables -t mangle -F PREROUTING
 iptables -t mangle -F FORWARD
 
-# Permitir tráfico establecido y relacionado
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-# Permitir ICMP desde LAN
 iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 
 # =============================
-# ARCHIVO DE REGLAS
+# ARCHIVOS DE CONFIGURACIÓN
 # =============================
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 # =============================
-# FUNCIÓN PRINCIPAL DE PARSEO
+# FUNCIÓN: Limpiar conntrack
+# =============================
+flush_conntrack() {
+  if command -v conntrack >/dev/null 2>&1; then
+    echo "[LB] Limpiando tabla conntrack..."
+    conntrack -F >/dev/null 2>&1 || true
+  fi
+}
+
+# =============================
+# FUNCIÓN: Parsear reglas LB_rules.conf
 # =============================
 parse_lb_rules() {
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "[LB] Parseando LB_rules.conf..."
   echo "[LB] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
+  flush_conntrack
   for p in {50..300}; do ip rule del priority "$p" 2>/dev/null || true; done
   : > "$RUN_DIR/controlled_ips"
 
@@ -138,7 +146,6 @@ parse_lb_rules() {
     fi
 
     ip rule add fwmark "$MARK_LOCAL" table "$TABLE" priority "$MARK_LOCAL"
-
     MARK_LOCAL=$((MARK_LOCAL+1))
     RULE_COUNT=$((RULE_COUNT+1))
   done < "$RULES_FILE"
@@ -211,7 +218,6 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # SUBIDA
   if [[ $UP1 -gt 0 ]]; then
     "$TC_BIN" qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
     "$TC_BIN" class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
@@ -221,7 +227,6 @@ apply_bandwidth_limits() {
     "$TC_BIN" class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  # DESCARGA
   if [[ $USE_IFB -eq 1 ]]; then
     if [[ $DW1 -gt 0 ]]; then
       ip link set dev ifb0 up
