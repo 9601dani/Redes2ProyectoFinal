@@ -72,15 +72,16 @@ iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] ━━━━━ Cargando LB_rules.conf ━━━━━"
+  echo "[LB] ━━━━━ Cargando LB_rules.conf (modo exclusivo por ISP) ━━━━━"
   iptables -t mangle -F PREROUTING
+  iptables -t nat -F POSTROUTING
   : > "$RUN_DIR/controlled_ips"
 
-  # 🔹 Restaurar marca de conexión (para respuestas TCP/UDP ya establecidas)
+  # 🔹 Persistencia de conexión
   iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED \
     -j CONNMARK --restore-mark
 
-  # 🔹 Limpiar reglas fwmark viejas
+  # 🔹 Limpiar reglas de ruteo antiguas
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -103,21 +104,24 @@ parse_lb_rules() {
     fi
 
     PORTS="$(echo "$PORTS_RAW" | tr -d '[:space:]')"
-    [[ "$ISP" == "ISP1" ]] && TABLE=$FIRST_TABLE
-    [[ "$ISP" == "ISP2" ]] && TABLE=$SECOND_TABLE
+    [[ "$ISP" == "ISP1" ]] && { TABLE=$FIRST_TABLE; DEV="$FIRST_DEV"; } 
+    [[ "$ISP" == "ISP2" ]] && { TABLE=$SECOND_TABLE; DEV="$SECOND_DEV"; }
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # 🔸 Marcar solo los paquetes definidos
+    # 1️⃣ Marcar tráfico según IP/puertos
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
 
-    # 🔸 Guardar la marca para persistencia NAT
+    # 2️⃣ Guardar marca en conexión
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j CONNMARK --save-mark
 
-    # 🔸 Agregar la regla de ruteo basada en marca
+    # 3️⃣ Regla de ruteo forzada
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
+
+    # 4️⃣ NAT selectivo: sólo el tráfico con esa marca sale por su ISP
+    iptables -t nat -A POSTROUTING -m mark --mark "$MARK" -o "$DEV" -j MASQUERADE
 
     echo "[LB] $SRC → [$PORTS/$PROTO] → $ISP (mark=$MARK)"
     MARK=$((MARK+1))
@@ -125,7 +129,7 @@ parse_lb_rules() {
   done < "$RULES_FILE"
 
   echo "[LB] Total de reglas aplicadas: $COUNT"
-  echo "[LB] Tráfico no listado → usa multipath/failover global (sin marca)."
+  echo "[LB] Tráfico no listado → multipath/failover global (sin marca)."
 }
 
 parse_lb_rules
