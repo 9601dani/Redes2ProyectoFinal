@@ -74,15 +74,12 @@ iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] Cargando LB_rules.conf (selectivo)..."
+  echo "[LB] Cargando LB_rules.conf..."
   iptables -t mangle -F PREROUTING
-
-  # 🆕 Restaurar marcas de conexiones previas antes de aplicar nuevas
   iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
-
   : > "$RUN_DIR/controlled_ips"
 
-  # Limpia reglas de policy routing anteriores en rango 60..300
+  # Eliminar reglas fwmark previas entre prioridades 60–300
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -93,52 +90,44 @@ parse_lb_rules() {
     line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
 
-    if [[ "$line" =~ ^([^,[:space:]]+),[[:space:]]*\[([0-9,[:space:]]+)\],[[:space:]]*([A-Za-z]+),[[:space:]]*(ISP[12]|LOCAL|NONE)$ ]]; then
+    if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
-      PORTS="$(echo "${BASH_REMATCH[2]}" | tr -d '[:space:]')"
+      PORTS_RAW="${BASH_REMATCH[2]}"
       PROTO="$(echo "${BASH_REMATCH[3]}" | tr '[:upper:]' '[:lower:]')"
-      ISP="$(echo "${BASH_REMATCH[4]}" | tr '[:upper:]' '[:lower:]')"
+      ISP="${BASH_REMATCH[4]}"
     else
       echo "[LB] Línea inválida: $line"
       continue
     fi
 
-    case "$ISP" in
-      isp1) TABLE=$FIRST_TABLE ;;
-      isp2) TABLE=$SECOND_TABLE ;;
-      local|none)
-        iptables -A FORWARD -s "$SRC" -j DROP
-        echo "[LB] Bloqueado: $SRC"
-        continue
-        ;;
-    esac
+    PORTS="$(echo "$PORTS_RAW" | tr -d '[:space:]')"
+    [[ "$ISP" == "ISP1" ]] && TABLE=$FIRST_TABLE
+    [[ "$ISP" == "ISP2" ]] && TABLE=$SECOND_TABLE
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # Marca y persiste la marca en conntrack
-    if [[ "$PORTS" == "0" || "$PROTO" == "all" ]]; then
-      # Todo el tráfico de esa IP
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK"
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j CONNMARK --save-mark
-    else
-      # Solo puertos/protocolo especificados
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
-        -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
-        -m multiport --dports "$PORTS" -j CONNMARK --save-mark
-    fi
+    # Marcar solo el tráfico definido
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
+      -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
+    iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
+      -m multiport --dports "$PORTS" -j CONNMARK --save-mark
 
-    # 🆕 Limpia duplicados antes de agregar nueva ip rule
-    ip rule del fwmark "$MARK" table "$TABLE" 2>/dev/null || true
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
 
-    echo "[LB] Regla: $SRC → [${PORTS}/${PROTO}] → $ISP (mark=$MARK)"
+    echo "[LB] $SRC → [$PORTS/$PROTO] → $ISP (mark=$MARK)"
     MARK=$((MARK+1))
     COUNT=$((COUNT+1))
   done < "$RULES_FILE"
 
-  echo "[LB] Total reglas aplicadas: $COUNT"
-  echo "[LB] Tráfico NO listado → usará la default/multipath del sistema (tabla main)."
+  echo "[LB] Total de reglas aplicadas: $COUNT"
+
+  # 🔹 REGLA DE SEGURIDAD FINAL:
+  # Tráfico no listado → no se marca (queda sin fwmark)
+  # y el kernel usa la ruta multipath global.
+  iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW \
+    -j RETURN
+
+  echo "[LB] Tráfico no listado → multipath/failover global (sin marca)."
 }
 
 parse_lb_rules
