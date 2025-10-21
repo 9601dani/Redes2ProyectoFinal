@@ -1,8 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 # ======================================================
-# new-load-conf.sh  
-# (policy routing selectivo + NAT persistente + IFB + tráfico libre)
+# new-load-conf.sh  (selectivo + NAT persistente + IFB + tráfico libre)
 # ======================================================
 
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
@@ -70,16 +69,14 @@ iptables -A FORWARD -i "$LAN_DEV" -p icmp -j ACCEPT
 RULES_FILE="$CFG_DIR/LB_rules.conf"
 
 parse_lb_rules() {
-  echo "[LB] ━━━━━ Cargando LB_rules.conf ━━━━━"
+  echo "[LB] Cargando LB_rules.conf"
   iptables -t mangle -F PREROUTING
-  iptables -t mangle -F POSTROUTING
   : > "$RUN_DIR/controlled_ips"
 
-  # Restaurar marca en paquetes de retorno (descarga)
-  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED \
-    -j CONNMARK --restore-mark
+  # Restaurar marca al recibir tráfico de retorno (descarga)
+  iptables -t mangle -A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark
 
-  # Limpiar reglas fwmark previas (sin tocar la ruta global multipath)
+  # Eliminar solo reglas personalizadas
   for p in {60..300}; do ip rule del priority "$p" 2>/dev/null || true; done
 
   local MARK=60
@@ -87,11 +84,11 @@ parse_lb_rules() {
 
   while IFS= read -r raw; do
     line="${raw%%#*}"
-    line="$(echo -n "$line" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+    line="$(echo -n "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" ]] && continue
 
     # Formato: IP, [puertos], PROTO, ISPx
-    if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([^\]]*)\][[:space:]]*,[[:space:]]*([A-Za-z*]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
+    if [[ "$line" =~ ^([^,[:space:]]+)[[:space:]]*,[[:space:]]*\[([0-9,[:space:]]+)\][[:space:]]*,[[:space:]]*([A-Za-z]+)[[:space:]]*,[[:space:]]*(ISP[12])[[:space:]]*$ ]]; then
       SRC="${BASH_REMATCH[1]}"
       PORTS_RAW="${BASH_REMATCH[2]}"
       PROTO="$(echo "${BASH_REMATCH[3]}" | tr '[:upper:]' '[:lower:]')"
@@ -107,34 +104,26 @@ parse_lb_rules() {
 
     echo "$SRC" >> "$RUN_DIR/controlled_ips"
 
-    # Si los puertos son '*' o vacíos → marcar TODO el tráfico
-    if [[ -z "$PORTS" || "$PORTS" == "*" || "$PORTS" == "all" ]]; then
-      echo "[LB] $SRC → TODO el tráfico → $ISP (mark=$MARK)"
-      iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -j MARK --set-mark "$MARK"
-      iptables -t mangle -A POSTROUTING -m mark --mark "$MARK" -j CONNMARK --save-mark
-      ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
-      MARK=$((MARK+1))
-      ((COUNT++))
-      continue
-    fi
-
-    # Si hay puertos definidos → aplicar marca selectiva
+    # Marcar paquetes salientes según IP y puertos
     iptables -t mangle -A PREROUTING -i "$LAN_DEV" -s "$SRC" -p "$PROTO" \
       -m multiport --dports "$PORTS" -j MARK --set-mark "$MARK"
 
+    # Guardar la marca en conntrack (para asociar respuestas)
     iptables -t mangle -A POSTROUTING -m mark --mark "$MARK" -j CONNMARK --save-mark
+
+    # Regla de ruteo según fwmark
     ip rule add fwmark "$MARK" table "$TABLE" priority "$MARK"
 
     echo "[LB] $SRC → [$PORTS/$PROTO] → $ISP (mark=$MARK)"
     MARK=$((MARK+1))
-    ((COUNT++))
+    COUNT=$((COUNT+1))
   done < "$RULES_FILE"
 
-  # Tráfico no listado → libre
+  # Tráfico no listado: libre
   iptables -t mangle -A PREROUTING -i "$LAN_DEV" -m conntrack --ctstate NEW -j RETURN
 
   echo "[LB] Total de reglas aplicadas: $COUNT"
-  echo "[LB] Tráfico no listado → multipath/failover global (sin marca)."
+  echo "[LB] Tráfico no listado → multipath/failover global."
 }
 
 parse_lb_rules
@@ -149,15 +138,15 @@ apply_bandwidth_limits() {
 
   echo "[TC] Aplicando límites de ancho de banda (limpieza total y recreación)…"
 
-  # Limpieza total de configuraciones previas
+  # 0) Limpieza total en WANs (root, ingress y filters en parent ffff:)
   for dev in "$FIRST_DEV" "$SECOND_DEV"; do
-    $TC_BIN qdisc del dev "$dev" root 2>/dev/null || true
+    $TC_BIN qdisc del dev "$dev" root    2>/dev/null || true
     $TC_BIN qdisc del dev "$dev" ingress 2>/dev/null || true
     $TC_BIN qdisc del dev "$dev" handle ffff: ingress 2>/dev/null || true
     $TC_BIN filter del dev "$dev" parent ffff: 2>/dev/null || true
   done
 
-  # Borrar y recrear IFB
+  # 1) Borrar IFB si existen y recrearlos limpios
   for ifb in ifb0 ifb1; do
     $TC_BIN qdisc del dev "$ifb" root 2>/dev/null || true
     ip link set "$ifb" down 2>/dev/null || true
@@ -172,7 +161,7 @@ apply_bandwidth_limits() {
     ip link set "$ifb" up
   done
 
-  # Leer bandwidth.conf
+  # 2) Leer bandwidth.conf
   local UP1=0 DW1=0 UP2=0 DW2=0
   while IFS=',' read -r ISP UP DW; do
     ISP="$(echo "$ISP" | tr -d '[:space:]')"
@@ -187,26 +176,32 @@ apply_bandwidth_limits() {
 
   echo "[TC] ISP1: UP=${UP1}Kbit DW=${DW1}Kbit | ISP2: UP=${UP2}Kbit DW=${DW2}Kbit"
 
-  # Subida (HTB root por interfaz)
+  # 3) Subida (root HTB por interfaz WAN)
   if [[ $UP1 -gt 0 ]]; then
-    $TC_BIN qdisc add dev "$FIRST_DEV" root handle 1: htb default 10
-    $TC_BIN class add dev "$FIRST_DEV" parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
+    $TC_BIN qdisc add dev "$FIRST_DEV"  root handle 1: htb default 10
+    $TC_BIN class add dev "$FIRST_DEV"  parent 1: classid 1:10 htb rate "${UP1}Kbit" ceil "${UP1}Kbit"
   fi
   if [[ $UP2 -gt 0 ]]; then
     $TC_BIN qdisc add dev "$SECOND_DEV" root handle 1: htb default 10
     $TC_BIN class add dev "$SECOND_DEV" parent 1: classid 1:10 htb rate "${UP2}Kbit" ceil "${UP2}Kbit"
   fi
 
-  # Descarga (ingress → IFB)
+  # 4) Descarga (ingress → IFB) con limpieza de filters previa
   if [[ $DW1 -gt 0 ]]; then
+    # asegurar que no quedan filtros residuales en parent ffff:
+    $TC_BIN filter del dev "$FIRST_DEV" parent ffff: 2>/dev/null || true
+    # crear/replace ingress
     $TC_BIN qdisc add dev "$FIRST_DEV" handle ffff: ingress 2>/dev/null || \
     $TC_BIN qdisc replace dev "$FIRST_DEV" ingress
+    # redirigir a ifb0 y aplicar HTB allí
     $TC_BIN filter add dev "$FIRST_DEV" parent ffff: protocol ip u32 match u32 0 0 \
       action mirred egress redirect dev ifb0
     $TC_BIN qdisc add dev ifb0 root handle 1: htb default 10
     $TC_BIN class add dev ifb0 parent 1: classid 1:10 htb rate "${DW1}Kbit" ceil "${DW1}Kbit"
   fi
+
   if [[ $DW2 -gt 0 ]]; then
+    $TC_BIN filter del dev "$SECOND_DEV" parent ffff: 2>/dev/null || true
     $TC_BIN qdisc add dev "$SECOND_DEV" handle ffff: ingress 2>/dev/null || \
     $TC_BIN qdisc replace dev "$SECOND_DEV" ingress
     $TC_BIN filter add dev "$SECOND_DEV" parent ffff: protocol ip u32 match u32 0 0 \
@@ -243,3 +238,5 @@ while true; do
 
   sleep 5
 done
+
+
